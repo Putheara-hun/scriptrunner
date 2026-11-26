@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1c2125" media="(prefers-color-scheme: dark)">
   <title>DB AutoRun</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
@@ -76,23 +78,23 @@
           <div class="field-row">
             <div class="field grow">
               <label for="server">Server name</label>
-              <input id="server" autocomplete="off" spellcheck="false">
+              <input id="server" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
             </div>
             <div class="field port">
               <label for="port">Port</label>
-              <input id="port" type="number" min="1" max="65535" autocomplete="off">
+              <input id="port" type="number" min="1" max="65535" inputmode="numeric" autocomplete="off">
             </div>
           </div>
 
           <div class="field">
             <label for="database" id="database-label">Database</label>
-            <input id="database" autocomplete="off" spellcheck="false">
+            <input id="database" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
           </div>
 
-          <div class="field-row">
+          <div class="field-row stack-narrow">
             <div class="field grow">
               <label for="user">User</label>
-              <input id="user" autocomplete="username" spellcheck="false">
+              <input id="user" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false">
             </div>
             <div class="field grow">
               <label for="password">Password</label>
@@ -135,7 +137,16 @@
       <button id="disconnect" class="btn" type="button">Disconnect</button>
     </header>
 
-    <div class="workspace">
+    <nav class="mobile-tabs" role="tablist" aria-label="Workspace">
+      <button id="tab-scripts" type="button" role="tab" aria-selected="true" aria-controls="scripts-panel" data-tab="scripts">
+        Scripts <span id="tab-scripts-count" class="count"></span>
+      </button>
+      <button id="tab-run" type="button" role="tab" aria-selected="false" aria-controls="run-panel" data-tab="run">
+        Run &amp; results <span id="tab-run-dot" class="tab-dot" role="img" hidden></span>
+      </button>
+    </nav>
+
+    <div id="workspace" class="workspace" data-tab="scripts">
       <section id="scripts-panel" class="panel" aria-labelledby="scripts-title">
         <div class="panel-head">
           <h2 id="scripts-title">Scripts <span id="script-count" class="count"></span></h2>
@@ -153,17 +164,17 @@
 
         <div id="queue-empty" class="empty">
           <strong>Add, write, or paste your scripts here</strong>
-          <span>Click New to write SQL, drag in files or folders, or press Ctrl+V to paste copied files or SQL text. You can also use the buttons above.</span>
+          <span id="queue-empty-text">Click New to write SQL, drag in files or folders, or press Ctrl+V to paste copied files or SQL text. You can also use the buttons above.</span>
         </div>
         <div id="queue" class="queue"></div>
 
         <div id="queue-foot" class="panel-foot" hidden>
-          <span class="muted">Scripts run from top to bottom. Drop or paste to add more.</span>
+          <span id="queue-foot-text" class="muted">Scripts run from top to bottom. Drop or paste to add more.</span>
           <button id="clear-all" class="link" type="button">Remove all</button>
         </div>
       </section>
 
-      <section class="panel" aria-labelledby="run-title">
+      <section id="run-panel" class="panel" aria-labelledby="run-title">
         <div class="panel-head">
           <h2 id="run-title">Run</h2>
           <button id="save-log" class="btn" type="button" hidden>Save log</button>
@@ -193,10 +204,17 @@
         <div id="run-status" class="run-status" role="status" hidden>
           <p id="run-summary"></p>
           <progress id="run-progress" hidden></progress>
+          <small id="run-hint" class="run-hint" hidden>Keep this page open until the run finishes. Leaving it or locking your phone can stop the run.</small>
         </div>
 
         <div id="log" class="log"></div>
       </section>
+    </div>
+
+    <div class="mobile-bar">
+      <button id="m-new" class="btn" type="button">New SQL</button>
+      <button id="m-run" class="btn primary" type="button" disabled>Run scripts</button>
+      <button id="m-stop" class="btn danger" type="button" hidden>Stop</button>
     </div>
   </div>
 
@@ -216,9 +234,12 @@
   </dialog>
 
   <dialog id="editor-dialog" class="dialog editor-dialog" aria-labelledby="editor-title">
-    <h2 id="editor-title">New script</h2>
+    <div class="editor-head">
+      <h2 id="editor-title">New script</h2>
+      <button id="schema-toggle" class="btn small schema-toggle" type="button" aria-expanded="false" aria-controls="schema-panel">Tables</button>
+    </div>
     <div class="editor-body">
-      <aside class="schema-panel" aria-label="Tables">
+      <aside id="schema-panel" class="schema-panel" aria-label="Tables">
         <div class="schema-head">
           <strong>Tables</strong>
           <span id="schema-count" class="muted"></span>
@@ -227,24 +248,26 @@
         <div id="schema-list" class="schema-list"></div>
       </aside>
       <div class="editor-main">
-        <div class="field">
+        <div class="field editor-name-field">
           <label for="editor-name">Name</label>
-          <input id="editor-name" autocomplete="off" spellcheck="false">
+          <input id="editor-name" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
         </div>
         <div class="field editor-sql-field">
           <label for="editor-text">SQL</label>
           <div class="editor-text-wrap">
-            <textarea id="editor-text" class="editor-text" spellcheck="false" autocomplete="off" placeholder="Type or paste SQL here…"></textarea>
+            <textarea id="editor-text" class="editor-text" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" placeholder="Type or paste SQL here…"></textarea>
             <ul id="autocomplete-list" class="autocomplete-list" hidden role="listbox" aria-label="Suggestions"></ul>
           </div>
         </div>
       </div>
     </div>
+    <div id="sql-keys" class="sql-keys" role="toolbar" aria-label="Insert SQL"></div>
     <div class="dialog-actions editor-actions">
       <span id="editor-count" class="muted"></span>
       <span class="spacer"></span>
       <button id="editor-cancel" class="btn" type="button">Cancel</button>
-      <button id="editor-save" class="btn primary" type="button">Save</button>
+      <button id="editor-save" class="btn" type="button">Save</button>
+      <button id="editor-save-run" class="btn primary" type="button">Save &amp; run</button>
     </div>
   </dialog>
 

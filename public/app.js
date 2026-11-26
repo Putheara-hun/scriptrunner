@@ -76,6 +76,22 @@ const MAX_STORED_OK_ENTRIES = 20000;
 const VISIBLE_OK_ENTRIES = 300;
 const RENDER_INTERVAL_MS = 120;
 
+const PHONE_LAYOUT = matchMedia('(max-width: 760px)');
+const IS_TOUCH = matchMedia('(hover: none) and (pointer: coarse)').matches;
+
+const SQL_KEYS = [
+  ';', ',', '(', ')', "'", '*', '=', '.', '_', '<', '>', '"',
+  'SELECT', 'FROM', 'WHERE', 'AND', 'OR', 'JOIN', 'ON', 'AS', 'ORDER BY', 'GROUP BY',
+  'INSERT INTO', 'VALUES', 'UPDATE', 'SET', 'DELETE FROM', 'CREATE TABLE', 'NULL', 'NOT', 'IN', 'LIKE',
+];
+
+const TONE_LABELS = {
+  running: 'Running',
+  ok: 'Finished',
+  warning: 'Finished with warnings, or stopped',
+  error: 'Failed',
+};
+
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
 const state = {
@@ -476,6 +492,7 @@ function renderDatabasePanel(databases) {
     ),
   ));
   $('database-panel').hidden = false;
+  if (PHONE_LAYOUT.matches) $('database-panel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 function readConnectionForm() {
@@ -562,8 +579,22 @@ function enterWorkspace() {
 
   $('connect-view').hidden = true;
   $('app-view').hidden = false;
+  showTab('scripts');
   render();
   loadSchema();
+}
+
+function showTab(tab) {
+  const workspace = $('workspace');
+  if (workspace.dataset.tab === tab) return;
+  workspace.dataset.tab = tab;
+  for (const button of document.querySelectorAll('.mobile-tabs [data-tab]')) {
+    button.setAttribute('aria-selected', String(button.dataset.tab === tab));
+  }
+  if (PHONE_LAYOUT.matches) {
+    const tabsTop = workspace.offsetTop - document.querySelector('.mobile-tabs').offsetHeight;
+    if (window.scrollY > tabsTop) window.scrollTo(0, tabsTop);
+  }
 }
 
 async function disconnect() {
@@ -580,7 +611,7 @@ async function disconnect() {
   $('app-view').hidden = true;
   $('connect-view').hidden = false;
   hideDatabasePanel();
-  $('password').focus();
+  if (!IS_TOUCH) $('password').focus();
   if (token) {
     await fetch('/api/disconnect', { method: 'POST', headers: { 'X-Session': token } }).catch(() => {});
   }
@@ -920,15 +951,34 @@ function renderSchemaPanel() {
 
 function insertIntoEditor(text) {
   const textarea = $('editor-text');
-  const start = textarea.selectionStart;
-  const end = textarea.selectionEnd;
-  const value = textarea.value;
-  textarea.value = `${value.slice(0, start)}${text}${value.slice(end)}`;
-  const pos = start + text.length;
   textarea.focus();
-  textarea.setSelectionRange(pos, pos);
+  if (!document.execCommand?.('insertText', false, text)) {
+    textarea.setRangeText(text, textarea.selectionStart, textarea.selectionEnd, 'end');
+  }
   hideAutocomplete();
   updateEditorCount();
+}
+
+function insertSqlKey(key) {
+  if (!/^[A-Z]/.test(key)) {
+    insertIntoEditor(key);
+    return;
+  }
+  const textarea = $('editor-text');
+  const before = textarea.value.slice(0, textarea.selectionStart);
+  const lead = before && !/[\s(]$/.test(before) ? ' ' : '';
+  insertIntoEditor(`${lead}${key} `);
+}
+
+function setUpSqlKeys() {
+  const bar = $('sql-keys');
+  bar.replaceChildren(...SQL_KEYS.map((key) => el('button', {
+    type: 'button',
+    class: `sql-key${/^[A-Z]/.test(key) ? ' is-word' : ''}`,
+    tabindex: '-1',
+    onclick: () => insertSqlKey(key),
+  }, key)));
+  bar.addEventListener('mousedown', (event) => event.preventDefault());
 }
 
 const CARET_MIRROR_PROPS = [
@@ -1062,9 +1112,16 @@ function renderAutocomplete() {
 function positionAutocomplete() {
   const textarea = $('editor-text');
   const list = $('autocomplete-list');
+  const wrap = list.parentElement;
   const coords = caretCoordinates(textarea, currentWordInfo.end);
-  list.style.top = `${textarea.offsetTop + coords.top + coords.height - textarea.scrollTop + 2}px`;
-  list.style.left = `${textarea.offsetLeft + coords.left - textarea.scrollLeft}px`;
+  const caretTop = textarea.offsetTop + coords.top - textarea.scrollTop;
+  let top = caretTop + coords.height + 2;
+  if (top + list.offsetHeight > wrap.clientHeight && caretTop - list.offsetHeight - 2 >= 0) {
+    top = caretTop - list.offsetHeight - 2;
+  }
+  const left = textarea.offsetLeft + coords.left - textarea.scrollLeft;
+  list.style.top = `${top}px`;
+  list.style.left = `${Math.max(0, Math.min(left, wrap.clientWidth - list.offsetWidth))}px`;
 }
 
 function moveActiveSuggestion(delta) {
@@ -1127,12 +1184,16 @@ function updateAutocomplete(options = {}) {
 
 function saveEditor() {
   const name = scriptName($('editor-name').value) || 'script.sql';
-  const text = $('editor-text').value;
+  const area = $('editor-text');
+  const text = area.value;
   if (!text.trim()) {
-    showAddNotice('Nothing to save — the script is empty.');
-    return;
+    area.setCustomValidity('Write some SQL first.');
+    area.reportValidity();
+    area.addEventListener('input', () => area.setCustomValidity(''), { once: true });
+    return null;
   }
   const file = new File([text], name, { type: 'text/plain' });
+  let saved;
 
   if (state.editing) {
     const script = state.editing;
@@ -1142,6 +1203,7 @@ function saveEditor() {
     resetResult(script);
     state.selectedId = script.id;
     showAddNotice(`Saved ${name}.`);
+    saved = script;
   } else {
     let group = state.groups.find((candidate) => candidate.name === WRITTEN_GROUP_NAME);
     if (!group) {
@@ -1153,11 +1215,19 @@ function saveEditor() {
     group.files.push(entry);
     state.selectedId = entry.id;
     showAddNotice(`Added ${name}.`);
+    saved = entry;
+    showTab('scripts');
   }
   state.editing = null;
   hideAutocomplete();
   $('editor-dialog').close();
   render();
+  return saved;
+}
+
+function saveAndRun() {
+  const script = saveEditor();
+  if (script) startRun([script]);
 }
 
 async function addFromPaste(clipboard) {
@@ -1182,9 +1252,11 @@ async function pasteFromButton() {
   try {
     const text = await navigator.clipboard.readText();
     if (text.trim()) addPastedText(text);
-    else showAddNotice('No text to paste. To paste copied files, press Ctrl+V.');
+    else showAddNotice(IS_TOUCH ? 'No text to paste. Copy some SQL first.' : 'No text to paste. To paste copied files, press Ctrl+V.');
   } catch {
-    showAddNotice('The browser did not allow reading the clipboard. Press Ctrl+V instead.');
+    showAddNotice(IS_TOUCH
+      ? 'The browser did not allow reading the clipboard. Tap New, then press and hold in the SQL box and choose Paste.'
+      : 'The browser did not allow reading the clipboard. Press Ctrl+V instead.');
   }
 }
 
@@ -1274,6 +1346,8 @@ async function startRun(files) {
     resetResult(file);
     file.status = 'waiting';
   }
+  showTab('run');
+  keepScreenOn();
   render();
 
   for (const file of files) {
@@ -1289,10 +1363,40 @@ async function startRun(files) {
 
   state.running = false;
   state.currentFile = null;
+  allowScreenOff();
   state.lastRun.ms = Date.now() - state.lastRun.startedAt;
   const firstFailure = files.find((file) => file.status === 'error');
   if (firstFailure && state.followRunning) state.selectedId = firstFailure.id;
   render();
+}
+
+let wakeLock = null;
+let wakeLockPending = false;
+
+async function keepScreenOn() {
+  if (!navigator.wakeLock || wakeLock || wakeLockPending || document.visibilityState !== 'visible') return;
+  wakeLockPending = true;
+  try {
+    const lock = await navigator.wakeLock.request('screen');
+    if (!state.running) {
+      lock.release().catch(() => {});
+      return;
+    }
+    wakeLock = lock;
+    lock.addEventListener('release', () => {
+      if (wakeLock === lock) wakeLock = null;
+    });
+  } catch {
+
+  } finally {
+    wakeLockPending = false;
+  }
+}
+
+function allowScreenOff() {
+  const lock = wakeLock;
+  wakeLock = null;
+  lock?.release().catch(() => {});
 }
 
 function failFile(file, message) {
@@ -1505,6 +1609,7 @@ function renderQueue() {
                   state.selectedId = file.id;
                   state.followRunning = false;
                   render();
+                  if (PHONE_LAYOUT.matches) showTab('run');
                 },
               },
                 el('span', { class: 'file-num' }, String(number)),
@@ -1546,6 +1651,8 @@ function renderQueue() {
   if (focusKey) queue.querySelector(`[data-focus-key="${focusKey}"]`)?.focus();
 
   $('script-count').textContent = count ? `(${count.toLocaleString()})` : '';
+  $('tab-scripts-count').textContent = count ? `(${count.toLocaleString()})` : '';
+  $('m-new').disabled = locked;
   $('queue-empty').hidden = count > 0;
   $('queue-foot').hidden = count === 0;
   $('clear-all').disabled = locked;
@@ -1590,6 +1697,17 @@ function renderRunPanel() {
   stop.disabled = state.stopRequested;
   stop.textContent = state.stopRequested ? 'Stopping after this statement…' : 'Stop';
 
+  const phoneRun = $('m-run');
+  phoneRun.hidden = state.running;
+  phoneRun.disabled = runAll.disabled;
+  phoneRun.textContent = runAll.textContent;
+  phoneRun.classList.toggle('primary', !showRemaining);
+  $('m-new').hidden = state.running;
+  const phoneStop = $('m-stop');
+  phoneStop.hidden = !state.running;
+  phoneStop.disabled = stop.disabled;
+  phoneStop.textContent = stop.textContent;
+
   $('save-log').hidden = state.running || !someRan;
   $('on-error').disabled = state.running;
   $('use-transaction').disabled = state.running;
@@ -1602,6 +1720,8 @@ function renderRunPanel() {
   const status = $('run-status');
   const run = state.lastRun;
   status.hidden = !run;
+  $('tab-run-dot').hidden = !run;
+  $('run-hint').hidden = !(state.running && IS_TOUCH);
   if (!run) return;
 
   const progress = $('run-progress');
@@ -1611,7 +1731,7 @@ function renderRunPanel() {
   if (state.running) {
     const position = run.planned.indexOf(state.currentFile) + 1;
     $('run-summary').textContent = `File ${position} of ${run.planned.length}: ${state.currentFile?.relPath ?? ''}`;
-    status.dataset.tone = 'running';
+    setRunTone('running');
     progress.hidden = false;
     progress.max = run.planned.length;
     progress.value = Math.max(0, position - 1);
@@ -1625,21 +1745,28 @@ function renderRunPanel() {
     if (finished) parts.push(`${finished} finished`);
     if (notRun) parts.push(`${notRun} not run`);
     $('run-summary').textContent = `${parts.join(', ')}.${time}`;
-    status.dataset.tone = 'error';
+    setRunTone('error');
   } else if (notRun > 0) {
     $('run-summary').textContent = `Stopped. ${finished} finished, ${notRun} not run.${time}`;
-    status.dataset.tone = 'warning';
+    setRunTone('warning');
   } else if (withWarnings > 0) {
     const outcome = finished === 1
       ? 'The script finished with warnings.'
       : `All ${finished.toLocaleString()} scripts finished, ${withWarnings} with warnings.`;
     $('run-summary').textContent = `${outcome}${time}`;
-    status.dataset.tone = 'warning';
+    setRunTone('warning');
   } else {
     const outcome = finished === 1 ? 'The script finished.' : `All ${finished.toLocaleString()} scripts finished.`;
     $('run-summary').textContent = `${outcome}${time}`;
-    status.dataset.tone = 'ok';
+    setRunTone('ok');
   }
+}
+
+function setRunTone(tone) {
+  $('run-status').dataset.tone = tone;
+  const dot = $('tab-run-dot');
+  dot.dataset.tone = tone;
+  dot.setAttribute('aria-label', TONE_LABELS[tone]);
 }
 
 function resultText(entry) {
@@ -1727,7 +1854,11 @@ function renderLog() {
     return;
   }
 
-  const stickToBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  const pageScrolls = PHONE_LAYOUT.matches;
+  const page = document.documentElement;
+  const stickToBottom = pageScrolls
+    ? page.scrollHeight - window.scrollY - window.innerHeight < 80
+    : log.scrollHeight - log.scrollTop - log.clientHeight < 40;
 
   const meta = [];
   if (file.status === 'idle') meta.push('Not run yet');
@@ -1759,9 +1890,17 @@ function renderLog() {
   const trimmedCount = hiddenOk + file.okDropped;
   const sections = [
     el('header', { class: 'log-head' },
-      el('div', { class: 'log-title' }, file.relPath),
-      el('div', { class: 'log-meta' }, meta.join(' · ')),
-      callout && el('div', { class: 'log-callout' }, callout),
+      el('div', { class: 'log-info' },
+        el('div', { class: 'log-title' }, file.relPath),
+        el('div', { class: 'log-meta' }, meta.join(' · ')),
+        callout && el('div', { class: 'log-callout' }, callout),
+      ),
+      !state.running && el('button', {
+        class: 'btn small log-edit',
+        type: 'button',
+        'aria-label': `Edit ${file.relPath}`,
+        onclick: () => openEditor(file),
+      }, 'Edit'),
     ),
   ];
   if (trimmedCount > 0) {
@@ -1779,7 +1918,10 @@ function renderLog() {
   sections.push(el('ul', { class: 'entries' }, ...visible.map(renderEntry)));
   log.replaceChildren(...sections);
 
-  if (state.running && stickToBottom) log.scrollTop = log.scrollHeight;
+  if (state.running && stickToBottom) {
+    if (!pageScrolls) log.scrollTop = log.scrollHeight;
+    else if ($('workspace').dataset.tab === 'run') window.scrollTo(0, page.scrollHeight);
+  }
 }
 
 function buildLogText() {
@@ -1900,6 +2042,24 @@ $('paste').addEventListener('click', pasteFromButton);
 $('new-script').addEventListener('click', () => openEditor(null));
 $('editor-cancel').addEventListener('click', () => { hideAutocomplete(); $('editor-dialog').close(); });
 $('editor-save').addEventListener('click', saveEditor);
+$('editor-save-run').addEventListener('click', saveAndRun);
+$('schema-toggle').addEventListener('click', () => {
+  const open = $('editor-dialog').classList.toggle('is-schema-open');
+  $('schema-toggle').setAttribute('aria-expanded', String(open));
+  $('schema-toggle').textContent = open ? 'Hide tables' : 'Tables';
+});
+$('m-new').addEventListener('click', () => openEditor(null));
+$('m-run').addEventListener('click', () => startRun(allFiles()));
+$('m-stop').addEventListener('click', requestStop);
+for (const button of document.querySelectorAll('.mobile-tabs [data-tab]')) {
+  button.addEventListener('click', () => showTab(button.dataset.tab));
+}
+document.querySelector('.mobile-tabs').addEventListener('keydown', (event) => {
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+  const next = $('workspace').dataset.tab === 'scripts' ? 'run' : 'scripts';
+  showTab(next);
+  $(`tab-${next}`).focus();
+});
 $('schema-search').addEventListener('input', renderSchemaPanel);
 $('editor-text').addEventListener('input', () => {
   updateEditorCount();
@@ -1941,11 +2101,7 @@ $('editor-text').addEventListener('keydown', (event) => {
   }
   if (event.key === 'Tab') {
     event.preventDefault();
-    const area = event.target;
-    const { selectionStart: start, selectionEnd: end } = area;
-    area.value = `${area.value.slice(0, start)}  ${area.value.slice(end)}`;
-    area.selectionStart = area.selectionEnd = start + 2;
-    updateEditorCount();
+    insertIntoEditor('  ');
   } else if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
     event.preventDefault();
     saveEditor();
@@ -1957,7 +2113,7 @@ document.addEventListener('paste', (event) => {
   event.preventDefault();
   addFromPaste(event.clipboardData);
 });
-$('file-input').accept = [...SCRIPT_EXTENSIONS].map((extension) => `.${extension}`).join(',');
+if (!IS_TOUCH) $('file-input').accept = [...SCRIPT_EXTENSIONS].map((extension) => `.${extension}`).join(',');
 for (const [inputId, handler] of [['file-input', addFromFilePicker], ['folder-input', addFromFolderPicker]]) {
   $(inputId).addEventListener('change', (event) => {
     handler(event.target.files);
@@ -1984,7 +2140,30 @@ $('confirm-run').addEventListener('click', () => $('confirm-dialog').close('run'
 window.addEventListener('beforeunload', (event) => {
   if (state.running) event.preventDefault();
 });
+document.addEventListener('visibilitychange', () => {
+  if (state.running && document.visibilityState === 'visible') keepScreenOn();
+});
+
+function trackVisibleViewport() {
+  const viewport = window.visualViewport;
+  if (!viewport) return;
+  const root = document.documentElement.style;
+  const update = () => {
+    root.setProperty('--vv-height', `${viewport.height}px`);
+    root.setProperty('--vv-top', `${viewport.offsetTop}px`);
+  };
+  viewport.addEventListener('resize', update);
+  viewport.addEventListener('scroll', update);
+  update();
+}
+
+if (IS_TOUCH) {
+  $('queue-empty-text').textContent = 'Tap New to write SQL, Add files to pick .sql files, or Paste to add SQL you copied.';
+  $('queue-foot-text').textContent = 'Scripts run from top to bottom.';
+}
 
 setUpDropZone();
+setUpSqlKeys();
+trackVisibleViewport();
 dbSelect = setUpDbSelect();
 restoreConnectionForm();
