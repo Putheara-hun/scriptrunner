@@ -732,13 +732,23 @@ function addFromFilePicker(fileList) {
   addEntries([...fileList].map((file) => ({ file, groupName: null, relPath: file.name })));
 }
 
+// Each direct subfolder of an added folder becomes its own group.
+function folderEntry(file, fullPath) {
+  const parts = fullPath.split('/');
+  const groupDepth = Math.min(2, parts.length - 1);
+  return {
+    file,
+    groupName: parts.slice(0, groupDepth).join('/'),
+    relPath: parts.slice(groupDepth).join('/'),
+  };
+}
+
+function sortByGroup(entries) {
+  return entries.sort((a, b) => comparePaths({ relPath: a.groupName ?? '' }, { relPath: b.groupName ?? '' }));
+}
+
 function addFromFolderPicker(fileList) {
-  addEntries(
-    [...fileList].map((file) => {
-      const [root, ...rest] = file.webkitRelativePath.split('/');
-      return { file, groupName: root, relPath: rest.join('/') };
-    }),
-  );
+  addEntries(sortByGroup([...fileList].map((file) => folderEntry(file, file.webkitRelativePath))));
 }
 
 function readEntryFile(entry) {
@@ -755,11 +765,11 @@ async function readDirectory(directory) {
   }
 }
 
-async function walkDirectory(directory, groupName, prefix, output) {
+async function walkDirectory(directory, path, output) {
   for (const child of await readDirectory(directory)) {
-    const relPath = prefix ? `${prefix}/${child.name}` : child.name;
-    if (child.isDirectory) await walkDirectory(child, groupName, relPath, output);
-    else output.push({ file: await readEntryFile(child), groupName, relPath });
+    const childPath = `${path}/${child.name}`;
+    if (child.isDirectory) await walkDirectory(child, childPath, output);
+    else output.push(folderEntry(await readEntryFile(child), childPath));
   }
 }
 
@@ -774,14 +784,14 @@ async function addTransferred(picked) {
   let unreadable = false;
   try {
     for (const { entry, file } of picked) {
-      if (entry?.isDirectory) await walkDirectory(entry, entry.name, '', output);
+      if (entry?.isDirectory) await walkDirectory(entry, entry.name, output);
       else if (entry) output.push({ file: await readEntryFile(entry), groupName: null, relPath: entry.name });
       else if (file) output.push({ file, groupName: null, relPath: file.name });
     }
   } catch {
     unreadable = true;
   }
-  const result = addEntries(output);
+  const result = addEntries(sortByGroup(output));
   if (unreadable) showAddNotice(`${$('add-notice').textContent} Some files could not be read.`);
   return result;
 }
