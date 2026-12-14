@@ -362,6 +362,7 @@ function showConnectionFields(type) {
     encryptHint = type === 'oracle'
       ? 'Oracle uses TCPS for this, usually on port 2484.'
       : 'Recommended whenever the database is not on this computer.';
+    if (isPublicHost) encryptHint = `Always on for this website. ${type === 'oracle' ? encryptHint : ''}`;
   }
   $('encrypt-hint').textContent = encryptHint;
 
@@ -370,7 +371,9 @@ function showConnectionFields(type) {
   $('database').value = saved.database ?? '';
   $('user').value = saved.user ?? '';
   $('password').value = '';
-  $('encrypt').checked = saved.encrypt ?? (isInternet || Boolean(db.encrypt));
+  // The server refuses unencrypted connections on the public website.
+  $('encrypt').checked = isPublicHost || (saved.encrypt ?? (isInternet || Boolean(db.encrypt)));
+  $('encrypt').disabled = isPublicHost;
   $('verify-certificate').checked = saved.verifyCertificate ?? true;
   $('sysdba').checked = saved.sysdba ?? false;
   $('connect-error').hidden = true;
@@ -420,6 +423,7 @@ function applyLocation() {
 }
 
 function restoreConnectionForm() {
+  $('privacy-note').hidden = !isPublicHost;
   const lastLocation = readStorage('dbautorun.lastLocation');
   if (LOCATIONS[lastLocation]) {
     document.querySelector(`input[name="location"][value="${lastLocation}"]`).checked = true;

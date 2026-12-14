@@ -87,14 +87,16 @@ test('connection failures explain what to check, and keep the original message',
   assert.equal(explain('password authentication failed for user "app"'), 'password authentication failed for user "app"');
 });
 
-test('public mode: drivers connect to the vetted address and apply a query timeout', async () => {
-
+test('public mode: drivers connect by name, so certificates can be checked, and apply a query timeout', async () => {
   await openMssql({ server: 'db.example.com', port: 1433, user: 'sa', password: 'x', resolvedHost: '93.184.216.34', statementTimeoutMs: 60000 });
-  assert.equal(FakePool.last.config.server, '93.184.216.34');
+  assert.equal(FakePool.last.config.server, 'db.example.com');
   assert.equal(FakePool.last.config.requestTimeout, 60000);
 
+  await openMssql({ server: 'db.example.com\\SQLEXPRESS', port: 1433, user: 'sa', password: 'x', resolvedHost: '93.184.216.34' });
+  assert.equal(FakePool.last.config.server, '93.184.216.34');
+
   await openOracle({ server: 'ora.example.com', port: 1521, database: 'S', user: 'u', password: 'x', resolvedHost: '93.184.216.34' });
-  assert.equal(oracleState.config.connectString, '93.184.216.34:1521/S');
+  assert.equal(oracleState.config.connectString, 'ora.example.com:1521/S');
 });
 
 test('certificate checking and TCPS follow the form', async () => {

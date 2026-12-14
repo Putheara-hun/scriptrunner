@@ -475,6 +475,8 @@ input::placeholder { color: var(--muted); opacity: 0.8; }
 @media (max-width: 420px) {
   .field-row.stack-narrow { flex-direction: column; gap: 0; }
 }
+.privacy-note { margin-top: 14px; color: var(--muted); font-size: 12.5px; text-wrap: pretty; }
+.privacy-note code { font-family: var(--mono); }
 .form-error {
   margin-bottom: 14px;
   padding: 9px 11px;

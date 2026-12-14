@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { describeConnectionFailure, isSupportedType, openConnection } from './lib/drivers/index.js';
 import { runScript } from './lib/runner.js';
 import { createUsageCounter } from './lib/usage.js';
-import { resolveSafely } from './lib/netguard.js';
+import { guardConnections, resolveSafely } from './lib/netguard.js';
 import { createRateLimiter } from './lib/ratelimit.js';
 import { dumpDatabase } from './lib/backup.js';
 import { changeUser, checkUserRequest, listUsers, supportsUsers } from './lib/users.js';
@@ -29,8 +29,19 @@ const SESSION_IDLE_MS = 30 * 60 * 1000;
 const MAX_SESSIONS = 500;
 const SCHEMA_TABLE_LIMIT = 500;
 const SCHEMA_CONCURRENCY = 6;
+const MAX_RESULT_BYTES = 16 * 1024 * 1024;
+const MAX_JOBS = 20;
+const MAX_JOBS_PER_VISITOR = 4;
 
 const connectLimiter = IS_PUBLIC ? createRateLimiter({ windowMs: 60000, max: 15 }) : null;
+const requestLimiter = IS_PUBLIC ? createRateLimiter({ windowMs: 60000, max: 300 }) : null;
+
+if (IS_PUBLIC) {
+  guardConnections({ maxBytes: MAX_RESULT_BYTES });
+  // One visitor's broken database server must not end everyone else's session.
+  process.on('uncaughtException', (error) => console.error('Unexpected error:', error?.stack));
+  process.on('unhandledRejection', (error) => console.error('Unexpected error:', error?.stack));
+}
 
 const STATIC_FILES = {
   '/': ['public/index.html', 'text/html; charset=utf-8'],
@@ -48,6 +59,7 @@ const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'Cache-Control': 'no-store',
+  ...(IS_PUBLIC ? { 'Strict-Transport-Security': 'max-age=31536000' } : {}),
 };
 
 const sessions = new Map();
@@ -111,6 +123,9 @@ function isTrustedRequest(req) {
 }
 
 function clientIp(req) {
+  // Cloudflare, in front of Render, sets this itself. Visitors can put anything in X-Forwarded-For.
+  const cloudflare = req.headers['cf-connecting-ip'];
+  if (typeof cloudflare === 'string' && cloudflare) return cloudflare.trim();
   const forwarded = req.headers['x-forwarded-for'];
   if (typeof forwarded === 'string' && forwarded.length) return forwarded.split(',')[0].trim();
   return req.socket.remoteAddress || 'unknown';
@@ -140,6 +155,13 @@ function parseConnectionForm(form) {
 
   const database = String(form.database ?? '').trim();
   if (type === 'oracle' && !database) throw new RequestError(400, 'Enter the Oracle service name.');
+
+  if (IS_PUBLIC) {
+    if (!form.encrypt) {
+      throw new RequestError(400, 'This website only connects with encryption (TLS), to protect your password. If your database does not support it, run "npx dbautorun" on your own computer.');
+    }
+    if (type === 'oracle' && !/^[\w.$#-]+$/.test(database)) throw new RequestError(400, 'The Oracle service name contains characters that are not allowed.');
+  }
 
   return {
     type,
@@ -564,6 +586,14 @@ async function serveLogo(res, pathname) {
   }
 }
 
+// These open a database connection, so on a public site only a few may run at the same time.
+const DATABASE_ROUTES = new Set([
+  '/api/connect', '/api/list-databases', '/api/run', '/api/backup', '/api/schema', '/api/databases',
+  '/api/use-database', '/api/create-database', '/api/drop-database', '/api/users',
+]);
+const jobs = new Map();
+let jobCount = 0;
+
 async function route(req, res) {
   if (!isTrustedRequest(req)) {
     sendJson(res, 403, { error: 'Request refused.' });
@@ -571,6 +601,29 @@ async function route(req, res) {
   }
   const url = new URL(req.url, 'http://localhost');
   const { pathname } = url;
+  if (!IS_PUBLIC || !DATABASE_ROUTES.has(pathname)) {
+    await handleRoute(req, res, url, pathname);
+    return;
+  }
+
+  const visitor = clientIp(req);
+  if (!requestLimiter.check(visitor).allowed) throw new RequestError(429, 'Too many requests. Wait a minute and try again.');
+  const running = jobs.get(visitor) ?? 0;
+  if (running >= MAX_JOBS_PER_VISITOR) throw new RequestError(429, 'You already have several things running. Wait for one to finish.');
+  if (jobCount >= MAX_JOBS) throw new RequestError(503, 'The server is busy right now. Try again in a few minutes.');
+  jobs.set(visitor, running + 1);
+  jobCount++;
+  try {
+    await handleRoute(req, res, url, pathname);
+  } finally {
+    jobCount--;
+    const left = jobs.get(visitor) - 1;
+    if (left > 0) jobs.set(visitor, left);
+    else jobs.delete(visitor);
+  }
+}
+
+async function handleRoute(req, res, url, pathname) {
 
   if (req.method === 'GET' && Object.hasOwn(STATIC_FILES, pathname)) {
     await serveStatic(res, pathname);
@@ -617,13 +670,14 @@ async function route(req, res) {
 const server = http.createServer((req, res) => {
   route(req, res).catch((error) => {
     const status = error instanceof RequestError ? error.status : 500;
-    if (status === 500) console.error(error);
+    // Only the stack: some database errors also carry the SQL, which can contain a password.
+    if (status === 500) console.error(error.stack);
     if (res.headersSent) res.end();
-    else sendJson(res, status, { error: error.message });
+    else sendJson(res, status, { error: status === 500 && IS_PUBLIC ? 'Something went wrong on the server. Try again.' : error.message });
   });
 });
 
-server.requestTimeout = 0;
+server.requestTimeout = IS_PUBLIC ? 5 * 60000 : 0;
 server.timeout = 0;
 
 function openBrowser(url) {
@@ -644,6 +698,7 @@ if (IS_PUBLIC) {
       if (session.lastUsed < cutoff) sessions.delete(token);
     }
     connectLimiter?.prune();
+    requestLimiter?.prune();
   }, 60000).unref();
 }
 
