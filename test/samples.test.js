@@ -4,9 +4,9 @@ import { SAMPLE_GROUPS, appendSample, sampleSql } from '../public/samples.js';
 
 const keys = SAMPLE_GROUPS.flatMap(([, samples]) => samples.map(([key]) => key));
 
-test('every database type has every sample, and they only touch the sample table', () => {
+test('every database type has every sample, and they only touch the sample table and user', () => {
   for (const type of ['mssql', 'oracle', 'postgres', 'mysql']) {
-    for (const key of keys) assert.match(sampleSql(type, key), /SampleCustomers/, `${type} ${key}`);
+    for (const key of keys) assert.match(sampleSql(type, key), /SampleCustomers|SampleUser/, `${type} ${key}`);
   }
 });
 

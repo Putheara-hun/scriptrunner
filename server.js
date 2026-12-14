@@ -11,6 +11,7 @@ import { createUsageCounter } from './lib/usage.js';
 import { resolveSafely } from './lib/netguard.js';
 import { createRateLimiter } from './lib/ratelimit.js';
 import { dumpDatabase } from './lib/backup.js';
+import { changeUser, checkUserRequest, listUsers, supportsUsers } from './lib/users.js';
 
 const IS_PUBLIC = (process.env.APP_MODE || (process.env.RENDER ? 'public' : 'local')).toLowerCase() === 'public';
 const PUBLIC_HOST = (process.env.PUBLIC_HOST || process.env.RENDER_EXTERNAL_HOSTNAME || '').trim();
@@ -378,6 +379,57 @@ async function handleCreateDatabase(req, res) {
   }
 }
 
+function requireUserSupport(session) {
+  if (!supportsUsers(session.config.type)) {
+    throw new RequestError(400, 'This database type does not support managing users here. Use the sample scripts instead.');
+  }
+}
+
+async function handleListUsers(req, res) {
+  const session = requireSession(req);
+  requireUserSupport(session);
+  let connection;
+  try {
+    connection = await openConnection(session.config);
+    sendJson(res, 200, await listUsers(connection, session.config.type));
+  } catch (error) {
+    sendJson(res, 400, { error: `Could not load the users: ${describeConnectionFailure(error, session.config)}` });
+  } finally {
+    await connection?.close().catch(() => {});
+  }
+}
+
+async function handleChangeUser(req, res) {
+  const session = requireSession(req);
+  requireUserSupport(session);
+  const { config } = session;
+  const body = await readJson(req);
+  const request = {
+    action: String(body.action ?? ''),
+    name: String(body.name ?? '').trim(),
+    host: body.host == null ? null : String(body.host),
+    password: String(body.password ?? ''),
+    level: String(body.level ?? ''),
+  };
+  // An existing name is matched exactly, so keep any spaces it has.
+  if (request.action !== 'create') request.name = String(body.name ?? '');
+  const problem = checkUserRequest(config.type, request);
+  if (problem) throw new RequestError(400, problem);
+
+  let connection;
+  try {
+    connection = await openConnection(config);
+    const { statements, self } = await changeUser(connection, config.type, request);
+    // Every request logs in again, so our own new password is needed from now on.
+    if (self && request.action === 'password') session.config = { ...session.config, password: request.password };
+    sendJson(res, 200, { statements });
+  } catch (error) {
+    sendJson(res, 400, { error: describeConnectionFailure(error, config) });
+  } finally {
+    await connection?.close().catch(() => {});
+  }
+}
+
 function groupColumnsByTable(rows) {
   const byTable = new Map();
   for (const row of rows) {
@@ -495,6 +547,10 @@ async function route(req, res) {
     await handleUseDatabase(req, res);
   } else if (req.method === 'POST' && pathname === '/api/create-database') {
     await handleCreateDatabase(req, res);
+  } else if (req.method === 'GET' && pathname === '/api/users') {
+    await handleListUsers(req, res);
+  } else if (req.method === 'POST' && pathname === '/api/users') {
+    await handleChangeUser(req, res);
   } else if (req.method === 'POST' && pathname === '/api/list-databases') {
     await handleListDatabases(req, res);
   } else if (req.method === 'POST' && pathname === '/api/connect') {

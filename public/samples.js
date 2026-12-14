@@ -1,5 +1,5 @@
-// Sample SQL for the editor. Every sample uses the made-up table SampleCustomers,
-// and they work in this order from top to bottom.
+// Sample SQL for the editor. Every sample uses the made-up table SampleCustomers
+// or the made-up user SampleUser, and they work in this order from top to bottom.
 
 const ANY = {
   view: `-- See the rows
@@ -26,6 +26,15 @@ ALTER TABLE SampleCustomers DROP COLUMN Mobile;
   dropTable: `-- Delete the whole table and all its rows. This cannot be undone.
 DROP TABLE SampleCustomers;
 `,
+  grant: `-- Give permission on one table
+GRANT SELECT, INSERT, UPDATE ON SampleCustomers TO SampleUser;
+`,
+  revoke: `-- Take permission away
+REVOKE INSERT, UPDATE ON SampleCustomers FROM SampleUser;
+`,
+  dropUser: `-- Delete a user
+DROP USER SampleUser;
+`,
 };
 
 const BY_TYPE = {
@@ -47,6 +56,17 @@ ALTER TABLE SampleCustomers ALTER COLUMN Phone NVARCHAR(30) NULL;
     renameColumn: `-- Rename a column
 EXEC sp_rename 'SampleCustomers.Phone', 'Mobile', 'COLUMN';
 `,
+    createUser: `-- Add a login to the server, then a user in this database. Change the password first.
+CREATE LOGIN SampleUser WITH PASSWORD = 'ChangeMe_123!';
+CREATE USER SampleUser FOR LOGIN SampleUser;
+`,
+    changePassword: `-- Change a user's password
+ALTER LOGIN SampleUser WITH PASSWORD = 'ChangeMe_456!';
+`,
+    dropUser: `-- Delete the user from this database, then the login from the server
+DROP USER SampleUser;
+DROP LOGIN SampleUser;
+`,
   },
   oracle: {
     create: `-- Create a table
@@ -62,6 +82,13 @@ ALTER TABLE SampleCustomers ADD (Phone VARCHAR2(20));
 `,
     changeColumn: `-- Change a column's type or size
 ALTER TABLE SampleCustomers MODIFY (Phone VARCHAR2(30));
+`,
+    createUser: `-- Add a user who can log in. Change the password first.
+CREATE USER SampleUser IDENTIFIED BY "ChangeMe_123!";
+GRANT CREATE SESSION TO SampleUser;
+`,
+    changePassword: `-- Change a user's password
+ALTER USER SampleUser IDENTIFIED BY "ChangeMe_456!";
 `,
     renameColumn: `-- Rename a column
 ALTER TABLE SampleCustomers RENAME COLUMN Phone TO Mobile;
@@ -82,6 +109,16 @@ ALTER TABLE SampleCustomers ADD COLUMN Phone VARCHAR(20);
     changeColumn: `-- Change a column's type or size
 ALTER TABLE SampleCustomers ALTER COLUMN Phone TYPE VARCHAR(30);
 `,
+    createUser: `-- Add a user who can log in. Change the password first.
+CREATE USER SampleUser PASSWORD 'ChangeMe_123!';
+`,
+    changePassword: `-- Change a user's password
+ALTER USER SampleUser PASSWORD 'ChangeMe_456!';
+`,
+    dropUser: `-- Delete a user. Its permissions have to be removed first.
+REVOKE ALL ON SampleCustomers FROM SampleUser;
+DROP USER SampleUser;
+`,
     renameColumn: `-- Rename a column
 ALTER TABLE SampleCustomers RENAME COLUMN Phone TO Mobile;
 `,
@@ -101,6 +138,12 @@ ALTER TABLE SampleCustomers ADD COLUMN Phone VARCHAR(20) NULL;
     changeColumn: `-- Change a column's type or size
 ALTER TABLE SampleCustomers MODIFY COLUMN Phone VARCHAR(30) NULL;
 `,
+    createUser: `-- Add a user who can log in. Change the password first.
+CREATE USER SampleUser IDENTIFIED BY 'ChangeMe_123!';
+`,
+    changePassword: `-- Change a user's password
+ALTER USER SampleUser IDENTIFIED BY 'ChangeMe_456!';
+`,
     renameColumn: `-- Rename a column
 ALTER TABLE SampleCustomers CHANGE COLUMN Phone Mobile VARCHAR(30) NULL;
 `,
@@ -111,6 +154,7 @@ export const SAMPLE_GROUPS = [
   ['Create', [['create', 'Create table']]],
   ['Rows', [['insert', 'Add rows'], ['view', 'View rows'], ['update', 'Change rows'], ['deleteRows', 'Delete rows']]],
   ['Alter table', [['addColumn', 'Add column'], ['changeColumn', 'Change column'], ['renameColumn', 'Rename column'], ['dropColumn', 'Delete column']]],
+  ['Users', [['createUser', 'Add user'], ['changePassword', 'Change password'], ['grant', 'Give permission'], ['revoke', 'Remove permission'], ['dropUser', 'Delete user']]],
   ['Delete', [['dropTable', 'Delete table']]],
 ];
 

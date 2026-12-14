@@ -587,6 +587,7 @@ function showSession() {
   $('transaction-hint').textContent = DB_TYPES[session.type].transactionNote;
   document.title = `${session.label} ${session.target} - DB AutoRun`;
   $('switch-database').hidden = session.type === 'oracle';
+  $('manage-users').hidden = session.type === 'oracle';
 }
 
 function enterWorkspace() {
@@ -706,6 +707,191 @@ function useDatabase(database) {
   showSession();
   render();
   loadSchema();
+}
+
+const USER_LEVELS = {
+  none: 'No permission',
+  read: 'Read only',
+  write: 'Read and change data',
+  full: 'Full control',
+};
+
+const userAdmin = { users: null, database: null, selected: null, busy: false };
+
+const userLabel = (user) => (user.host ? `${user.name}@${user.host}` : user.name);
+const sameUser = (a, b) => a?.name === b?.name && a?.host === b?.host;
+
+function showUsersError(message) {
+  $('users-error').textContent = message;
+  $('users-error').hidden = !message;
+}
+
+function showUsersDone(message, statements = []) {
+  $('users-done').hidden = !message;
+  $('users-done').replaceChildren(el('strong', {}, message));
+  if (statements.length) {
+    $('users-done').append(el('details', {},
+      el('summary', {}, 'Show the SQL that ran'),
+      el('pre', {}, `${statements.join(';\n')};`)));
+  }
+}
+
+function renderUsers() {
+  const { users, database, selected, busy } = userAdmin;
+  for (const control of $('users-dialog').querySelectorAll('input, select, button')) control.disabled = busy;
+  for (const label of document.querySelectorAll('[data-level-label]')) {
+    label.textContent = database ? `Permission in ${database}` : 'Permission';
+  }
+
+  if (!users) {
+    $('user-choices').replaceChildren(el('p', { class: 'muted' }, busy ? 'Loading users…' : 'The list could not be loaded.'));
+  } else if (!users.length) {
+    $('user-choices').replaceChildren(el('p', { class: 'muted' }, 'No users found.'));
+  } else {
+    $('user-choices').replaceChildren(el('ul', { class: 'database-list-items' },
+      ...users.map((user) => {
+        const notes = [user.level === 'admin' ? 'Administrator' : USER_LEVELS[user.level]];
+        if (user.locked) notes.push('locked');
+        if (user.self) notes.push('you');
+        return el('li', {},
+          el('button', {
+            type: 'button',
+            class: 'database-item',
+            title: `Change ${userLabel(user)}`,
+            disabled: busy,
+            'aria-current': sameUser(user, selected) ? 'true' : null,
+            onclick: () => selectUser(user),
+          }, el('span', {}, userLabel(user)), el('span', {}, notes.join(' · '))));
+      }),
+    ));
+  }
+
+  $('add-user-form').hidden = Boolean(selected);
+  $('edit-user').hidden = !selected;
+  $('user-back').hidden = !selected;
+  $('user-lock').hidden = !selected || selected.self;
+  if (!selected) return;
+
+  $('edit-user-title').textContent = `Change ${userLabel(selected)}`;
+  $('user-lock').textContent = selected.locked ? 'Unlock user' : 'Lock user';
+  const fixedLevel = selected.level === 'admin' || selected.self;
+  $('user-level-form').hidden = fixedLevel;
+  $('edit-user-note').hidden = !fixedLevel;
+  $('edit-user-note').textContent = selected.self
+    ? 'You are logged in as this user, so you can only change its password here.'
+    : 'This user is an administrator or owns this database, so it already has every permission here.';
+}
+
+function selectUser(user) {
+  userAdmin.selected = user;
+  $('edit-user-level').value = user && user.level !== 'admin' ? user.level : 'none';
+  $('edit-user-password').value = '';
+  showUsersError('');
+  showUsersDone('');
+  renderUsers();
+  if (user) $('edit-user-title').focus();
+}
+
+async function loadUsers() {
+  const { session } = state;
+  userAdmin.busy = true;
+  renderUsers();
+  try {
+    const response = await fetch('/api/users', { headers: { 'X-Session': session.token } });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    userAdmin.users = result.users;
+    userAdmin.database = result.database;
+    if (userAdmin.selected) {
+      userAdmin.selected = result.users.find((user) => sameUser(user, userAdmin.selected)) ?? null;
+      if (userAdmin.selected && userAdmin.selected.level !== 'admin') $('edit-user-level').value = userAdmin.selected.level;
+    }
+  } catch (error) {
+    userAdmin.users = null;
+    userAdmin.selected = null;
+    showUsersError(error.message);
+  } finally {
+    userAdmin.busy = false;
+    renderUsers();
+  }
+}
+
+function openUsersDialog() {
+  if (state.running || !state.session) return;
+  Object.assign(userAdmin, { users: null, database: state.session.database });
+  $('add-user-form').reset();
+  $('new-user-level').value = 'read';
+  selectUser(null);
+  $('users-dialog').showModal();
+  loadUsers();
+}
+
+async function changeUser(request, message) {
+  if (userAdmin.busy) return false;
+  userAdmin.busy = true;
+  showUsersError('');
+  showUsersDone('');
+  renderUsers();
+  let failure = null;
+  try {
+    const response = await fetch('/api/users', {
+      method: 'POST',
+      headers: { 'X-Session': state.session.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    showUsersDone(message, result.statements);
+  } catch (error) {
+    failure = error;
+  }
+  // Reload after a failure too: MySQL can finish some of the steps.
+  await loadUsers();
+  if (failure) showUsersError(failure.message);
+  return !failure;
+}
+
+async function addUser(event) {
+  event.preventDefault();
+  const name = $('new-user-name').value.trim();
+  const level = $('new-user-level').value;
+  const added = await changeUser(
+    { action: 'create', name, password: $('new-user-password').value, level },
+    `Added ${name}: ${USER_LEVELS[level]}.`,
+  );
+  if (!added) return;
+  $('new-user-name').value = '';
+  $('new-user-password').value = '';
+}
+
+function saveUserLevel(event) {
+  event.preventDefault();
+  const { selected, database } = userAdmin;
+  const level = $('edit-user-level').value;
+  changeUser(
+    { action: 'level', name: selected.name, host: selected.host, level },
+    `${userLabel(selected)} now has: ${USER_LEVELS[level]} in ${database}.`,
+  );
+}
+
+async function saveUserPassword(event) {
+  event.preventDefault();
+  const { selected } = userAdmin;
+  const changed = await changeUser(
+    { action: 'password', name: selected.name, host: selected.host, password: $('edit-user-password').value },
+    `Changed the password of ${userLabel(selected)}.`,
+  );
+  if (changed) $('edit-user-password').value = '';
+}
+
+function toggleUserLock() {
+  const { selected } = userAdmin;
+  const label = userLabel(selected);
+  if (!selected.locked && !window.confirm(`Lock ${label}?\n\nThis user will not be able to log in until you unlock it.`)) return;
+  changeUser(
+    { action: selected.locked ? 'unlock' : 'lock', name: selected.name, host: selected.host },
+    selected.locked ? `Unlocked ${label}.` : `Locked ${label}.`,
+  );
 }
 
 function showTab(tab) {
@@ -1908,6 +2094,7 @@ function renderQueue() {
   $('backup').disabled = locked;
   $('restore').disabled = locked;
   $('switch-database').disabled = locked;
+  $('manage-users').disabled = locked;
   $('disconnect').disabled = locked;
 }
 
@@ -2281,6 +2468,19 @@ $('encrypt').addEventListener('change', updateSecurityOptions);
 $('verify-certificate').addEventListener('change', updateSecurityOptions);
 $('connect-form').addEventListener('submit', submitConnection);
 $('disconnect').addEventListener('click', disconnect);
+for (const id of ['new-user-level', 'edit-user-level']) {
+  $(id).replaceChildren(...Object.entries(USER_LEVELS).map(([value, label]) => el('option', { value }, label)));
+}
+$('manage-users').addEventListener('click', openUsersDialog);
+$('users-close').addEventListener('click', () => $('users-dialog').close());
+$('users-dialog').addEventListener('cancel', (event) => {
+  if (userAdmin.busy) event.preventDefault();
+});
+$('add-user-form').addEventListener('submit', addUser);
+$('user-level-form').addEventListener('submit', saveUserLevel);
+$('user-password-form').addEventListener('submit', saveUserPassword);
+$('user-lock').addEventListener('click', toggleUserLock);
+$('user-back').addEventListener('click', () => selectUser(null));
 $('switch-database').addEventListener('click', openDatabaseDialog);
 $('database-filter').addEventListener('input', renderDatabaseChoices);
 $('database-dialog-close').addEventListener('click', () => $('database-dialog').close());

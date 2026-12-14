@@ -133,6 +133,7 @@
         <span id="target-version" class="muted target-version"></span>
       </div>
       <button id="switch-database" class="btn" type="button" title="Switch to another database, or create one">Databases</button>
+      <button id="manage-users" class="btn" type="button" title="Add users, change them, and give permissions">Users</button>
       <button id="backup" class="btn" type="button" title="Download a .sql backup of this database">Back up</button>
       <button id="restore" class="btn" type="button" title="Add a .sql backup to the list, then Run to restore">Restore</button>
       <button id="disconnect" class="btn" type="button">Disconnect</button>
@@ -248,6 +249,59 @@
     </form>
     <div class="dialog-actions">
       <button id="database-dialog-close" class="btn" type="button">Close</button>
+    </div>
+  </dialog>
+
+  <dialog id="users-dialog" class="dialog" aria-labelledby="users-title">
+    <h2 id="users-title">Users</h2>
+    <p id="users-error" class="form-error" role="alert" hidden></p>
+    <div id="users-done" class="users-done" role="status" hidden></div>
+    <div id="user-choices" class="database-choices user-choices"></div>
+
+    <form id="add-user-form" novalidate>
+      <h3>Add a user</h3>
+      <div class="field-row stack-narrow">
+        <div class="field grow">
+          <label for="new-user-name">User name</label>
+          <input id="new-user-name" maxlength="128" placeholder="e.g. dara" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+        </div>
+        <div class="field grow">
+          <label for="new-user-password">Password</label>
+          <input id="new-user-password" type="password" autocomplete="new-password">
+        </div>
+      </div>
+      <div class="user-action">
+        <div class="field grow">
+          <label for="new-user-level" data-level-label></label>
+          <select id="new-user-level"></select>
+        </div>
+        <button id="add-user" class="btn primary" type="submit">Add user</button>
+      </div>
+    </form>
+
+    <div id="edit-user" hidden>
+      <h3 id="edit-user-title" tabindex="-1"></h3>
+      <p id="edit-user-note" class="muted" hidden></p>
+      <form id="user-level-form" class="user-action" novalidate>
+        <div class="field grow">
+          <label for="edit-user-level" data-level-label></label>
+          <select id="edit-user-level"></select>
+        </div>
+        <button class="btn primary" type="submit">Save permission</button>
+      </form>
+      <form id="user-password-form" class="user-action" novalidate>
+        <div class="field grow">
+          <label for="edit-user-password">New password</label>
+          <input id="edit-user-password" type="password" autocomplete="new-password">
+        </div>
+        <button class="btn" type="submit">Change password</button>
+      </form>
+    </div>
+
+    <div class="dialog-actions">
+      <button id="user-lock" class="btn" type="button" hidden></button>
+      <button id="user-back" class="btn" type="button" hidden>Add another user</button>
+      <button id="users-close" class="btn" type="button">Close</button>
     </div>
   </dialog>
 
