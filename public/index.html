@@ -132,6 +132,7 @@
         <span id="target-detail" class="mono"></span>
         <span id="target-version" class="muted target-version"></span>
       </div>
+      <button id="switch-database" class="btn" type="button" title="Switch to another database, or create one">Databases</button>
       <button id="backup" class="btn" type="button" title="Download a .sql backup of this database">Back up</button>
       <button id="restore" class="btn" type="button" title="Add a .sql backup to the list, then Run to restore">Restore</button>
       <button id="disconnect" class="btn" type="button">Disconnect</button>
@@ -164,7 +165,7 @@
 
         <div id="queue-empty" class="empty">
           <strong>Add, write, or paste your scripts here</strong>
-          <span id="queue-empty-text">Click New to write SQL, drag in files or folders, or press Ctrl+V to paste copied files or SQL text. You can also use the buttons above.</span>
+          <span id="queue-empty-text">Click New to write SQL or start from a sample, drag in files or folders, or press Ctrl+V to paste copied files or SQL text. You can also use the buttons above.</span>
         </div>
         <div id="queue" class="queue"></div>
 
@@ -233,9 +234,28 @@
     </div>
   </dialog>
 
+  <dialog id="database-dialog" class="dialog" aria-labelledby="database-dialog-title">
+    <h2 id="database-dialog-title">Databases</h2>
+    <p id="database-dialog-error" class="form-error" role="alert" hidden></p>
+    <input id="database-filter" type="search" placeholder="Search databases…" aria-label="Search databases" autocomplete="off" spellcheck="false">
+    <div id="database-choices" class="database-choices"></div>
+    <form id="create-database-form" class="create-database" novalidate>
+      <div class="field grow">
+        <label for="new-database">Create a new database</label>
+        <input id="new-database" maxlength="128" placeholder="e.g. SalesDb" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+      </div>
+      <button id="create-database" class="btn primary" type="submit">Create and switch</button>
+    </form>
+    <div class="dialog-actions">
+      <button id="database-dialog-close" class="btn" type="button">Close</button>
+    </div>
+  </dialog>
+
   <dialog id="editor-dialog" class="dialog editor-dialog" aria-labelledby="editor-title">
     <div class="editor-head">
       <h2 id="editor-title">New script</h2>
+      <select id="sample-select" class="sample-select" aria-label="Insert sample SQL"></select>
+      <button id="editor-expand" class="btn" type="button">Expand</button>
       <button id="schema-toggle" class="btn small schema-toggle" type="button" aria-expanded="false" aria-controls="schema-panel">Tables</button>
     </div>
     <div class="editor-body">
@@ -259,6 +279,7 @@
             <ul id="autocomplete-list" class="autocomplete-list" hidden role="listbox" aria-label="Suggestions"></ul>
           </div>
         </div>
+        <div id="editor-results" class="editor-results" role="region" aria-label="Results" tabindex="0" hidden></div>
       </div>
     </div>
     <div id="sql-keys" class="sql-keys" role="toolbar" aria-label="Insert SQL"></div>
@@ -267,7 +288,9 @@
       <span class="spacer"></span>
       <button id="editor-cancel" class="btn" type="button">Cancel</button>
       <button id="editor-save" class="btn" type="button">Save</button>
-      <button id="editor-save-run" class="btn primary" type="button">Save &amp; run</button>
+      <button id="editor-save-run" class="btn" type="button">Save &amp; run</button>
+      <button id="editor-stop" class="btn danger" type="button" hidden>Stop</button>
+      <button id="editor-execute" class="btn primary" type="button" title="Run without saving (F5). Select text to run only that part.">Execute now</button>
     </div>
   </dialog>
 

@@ -1,3 +1,5 @@
+import { SAMPLE_GROUPS, appendSample } from './samples.js';
+
 const $ = (id) => document.getElementById(id);
 
 const DB_TYPES = {
@@ -68,6 +70,7 @@ const STATUS_LABELS = {
 };
 
 const COUNTED_KEY = 'dbautorun.counted';
+const EDITOR_EXPANDED_KEY = 'dbautorun.editorExpanded';
 
 const LOOSE_GROUP_NAME = 'Individual files';
 const PASTED_GROUP_NAME = 'Pasted SQL';
@@ -108,6 +111,7 @@ const state = {
   pasteCount: 0,
   writtenCount: 0,
   editing: null,
+  quick: null,
   schema: null,
   schemaIndex: null,
   schemaLoadError: null,
@@ -552,7 +556,9 @@ async function connectNow() {
       type,
       location,
       label: db.label,
-      target: `${form.server}:${form.port}${form.database ? ` / ${form.database}` : ''}`,
+      address: `${form.server}:${form.port}`,
+      database: result.database,
+      target: targetText(`${form.server}:${form.port}`, result.database),
       user: form.user,
       version: result.version,
     };
@@ -566,7 +572,11 @@ async function connectNow() {
   }
 }
 
-function enterWorkspace() {
+function targetText(address, database) {
+  return database ? `${address} / ${database}` : address;
+}
+
+function showSession() {
   const { session } = state;
   $('target-location').textContent = LOCATIONS[session.location].badge;
   $('target-location').dataset.location = session.location;
@@ -576,10 +586,124 @@ function enterWorkspace() {
   $('target-version').title = session.version;
   $('transaction-hint').textContent = DB_TYPES[session.type].transactionNote;
   document.title = `${session.label} ${session.target} - DB AutoRun`;
+  $('switch-database').hidden = session.type === 'oracle';
+}
 
+function enterWorkspace() {
+  showSession();
   $('connect-view').hidden = true;
   $('app-view').hidden = false;
   showTab('scripts');
+  render();
+  loadSchema();
+}
+
+const databasePicker = { names: null, current: null, busy: false };
+
+function showDatabaseError(message) {
+  $('database-dialog-error').textContent = message;
+  $('database-dialog-error').hidden = !message;
+}
+
+function renderDatabaseChoices() {
+  const { names, current, busy } = databasePicker;
+  $('new-database').disabled = busy;
+  $('create-database').disabled = busy;
+  $('database-dialog-close').disabled = busy;
+
+  if (!names) {
+    $('database-choices').replaceChildren(el('p', { class: 'muted' }, busy ? 'Loading databases…' : 'The list could not be loaded.'));
+    return;
+  }
+  const filter = $('database-filter').value.trim().toLowerCase();
+  const shown = names.filter((name) => name.toLowerCase().includes(filter));
+  if (!shown.length) {
+    $('database-choices').replaceChildren(el('p', { class: 'muted' }, 'No databases found.'));
+    return;
+  }
+  $('database-choices').replaceChildren(el('ul', { class: 'database-list-items' },
+    ...shown.map((name) => el('li', {},
+      el('button', {
+        type: 'button',
+        class: 'database-item',
+        title: name,
+        disabled: busy || name === current,
+        'aria-current': name === current ? 'true' : null,
+        onclick: () => changeDatabase('/api/use-database', name),
+      }, name === current ? `${name} (current)` : name),
+    )),
+  ));
+}
+
+async function loadDatabaseChoices() {
+  databasePicker.busy = true;
+  renderDatabaseChoices();
+  try {
+    const response = await fetch('/api/databases', { headers: { 'X-Session': state.session.token } });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    databasePicker.names = result.databases;
+    databasePicker.current = result.current;
+  } catch (error) {
+    showDatabaseError(error.message);
+  } finally {
+    databasePicker.busy = false;
+    renderDatabaseChoices();
+  }
+}
+
+function openDatabaseDialog() {
+  if (state.running || !state.session) return;
+  Object.assign(databasePicker, { names: null, current: null });
+  $('database-filter').value = '';
+  $('new-database').value = '';
+  showDatabaseError('');
+  $('database-dialog').showModal();
+  loadDatabaseChoices();
+}
+
+async function changeDatabase(url, name) {
+  if (databasePicker.busy) return;
+  databasePicker.busy = true;
+  showDatabaseError('');
+  renderDatabaseChoices();
+  let created = false;
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'X-Session': state.session.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ database: name }),
+    });
+    const result = await response.json();
+    created = Boolean(result.created);
+    if (!response.ok) throw new Error(result.error);
+    useDatabase(result.database);
+    $('database-dialog').close();
+    showAddNotice(url === '/api/create-database'
+      ? `Created ${result.database}. Scripts now run there.`
+      : `Switched to ${result.database}. Scripts now run there.`);
+  } catch (error) {
+    showDatabaseError(error.message);
+  } finally {
+    databasePicker.busy = false;
+    renderDatabaseChoices();
+  }
+  if (created) loadDatabaseChoices();
+}
+
+function useDatabase(database) {
+  const previous = state.session;
+  // A new object, so a table list still loading for the old database is ignored.
+  state.session = { ...previous, database, target: targetText(previous.address, database) };
+  const key = profileKey(previous.location, previous.type);
+  writeStorage(key, { ...readStorage(key), database });
+  $('database').value = database;
+
+  // Results belong to the old database. Keeping them would let "Run remaining" skip scripts here.
+  allFiles().forEach(resetResult);
+  state.lastRun = null;
+  state.schemaExpanded = new Set();
+  showSession();
   render();
   loadSchema();
 }
@@ -877,6 +1001,8 @@ async function openEditor(script) {
   hideAutocomplete();
   $('schema-search').value = '';
   renderSchemaPanel();
+  state.quick = null;
+  renderEditorResults();
   $('editor-dialog').showModal();
   $('editor-text').focus();
 }
@@ -967,6 +1093,33 @@ function insertIntoEditor(text) {
   }
   hideAutocomplete();
   updateEditorCount();
+}
+
+function setEditorExpanded(expanded) {
+  $('editor-dialog').classList.toggle('is-expanded', expanded);
+  $('editor-expand').textContent = expanded ? 'Make smaller' : 'Expand';
+  hideAutocomplete();
+}
+
+function setUpSamples() {
+  const select = $('sample-select');
+  select.replaceChildren(
+    el('option', { value: '' }, 'Insert sample…'),
+    ...SAMPLE_GROUPS.map(([label, samples]) => el('optgroup', { label },
+      ...samples.map(([key, name]) => el('option', { value: key }, name)),
+    )),
+  );
+  select.addEventListener('change', () => {
+    const key = select.value;
+    select.value = '';
+    if (!key) return;
+    const textarea = $('editor-text');
+    const text = appendSample(state.session.type, textarea.value, key);
+    textarea.focus();
+    textarea.select();
+    insertIntoEditor(text);
+    textarea.scrollTop = textarea.scrollHeight;
+  });
 }
 
 function insertSqlKey(key) {
@@ -1430,8 +1583,12 @@ async function runFile(file, options) {
     return;
   }
 
+  await streamRun(file, bytes, { ...options, runId: state.runId });
+}
+
+async function streamRun(file, bytes, options) {
   const query = new URLSearchParams({
-    runId: state.runId,
+    runId: options.runId,
     onError: options.onError,
     transaction: options.transaction ? '1' : '0',
     newUser: options.newUser ? '1' : '0',
@@ -1454,6 +1611,83 @@ async function runFile(file, options) {
   } catch {
     failFile(file, 'Lost contact with the local DB AutoRun server. The result of this file is unknown.');
   }
+}
+
+const CHANGES_DATA = /\b(?:UPDATE|DELETE|DROP|TRUNCATE|ALTER|MERGE)\b/i;
+const CHANGES_TABLES = /\b(?:CREATE|ALTER|DROP|RENAME|sp_rename)\b/i;
+
+// Runs the editor's SQL, or only the selected part, without saving it as a script.
+async function executeNow() {
+  if (state.running || !state.session || state.quick?.file.status === 'running') return;
+  const { value, selectionStart, selectionEnd } = $('editor-text');
+  const selected = value.slice(selectionStart, selectionEnd);
+  const onlySelection = Boolean(selected.trim());
+  const sql = onlySelection ? selected : value;
+  hideAutocomplete();
+  if (!sql.trim()) return;
+
+  const { session } = state;
+  const part = onlySelection ? 'the selected SQL' : 'this SQL';
+  if (CHANGES_DATA.test(sql)
+    && !window.confirm(`Run ${part} on ${session.target}?\n\nIt can change or delete data.`)) return;
+
+  // Blank lines stand in for the text above the selection, so error line numbers match the editor.
+  const linesAbove = onlySelection ? value.slice(0, selectionStart).split('\n').length - 1 : 0;
+  const file = {};
+  resetResult(file);
+  file.status = 'running';
+  const quick = { file, runId: crypto.randomUUID(), onlySelection, stopping: false };
+  state.quick = quick;
+  render();
+
+  await streamRun(file, new TextEncoder().encode('\n'.repeat(linesAbove) + sql), {
+    runId: quick.runId,
+    onError: 'stop',
+    transaction: false,
+    newUser: !readStorage(COUNTED_KEY),
+  });
+  render();
+  if (CHANGES_TABLES.test(sql) && state.session === session) loadSchema();
+}
+
+function stopQuickRun() {
+  const { quick } = state;
+  if (quick?.file.status !== 'running' || quick.stopping) return;
+  quick.stopping = true;
+  render();
+  fetch('/api/stop', {
+    method: 'POST',
+    headers: { 'X-Session': state.session.token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ runId: quick.runId }),
+  }).catch(() => {});
+}
+
+function renderEditorResults() {
+  const { quick } = state;
+  const busy = quick?.file.status === 'running';
+  $('editor-execute').disabled = busy;
+  $('editor-save').disabled = busy;
+  $('editor-save-run').disabled = busy;
+  $('editor-stop').hidden = !busy;
+  $('editor-stop').disabled = Boolean(quick?.stopping);
+  $('editor-results').hidden = !quick;
+  if (!quick) {
+    $('editor-results').replaceChildren();
+    return;
+  }
+
+  const { file } = quick;
+  let status = STATUS_LABELS[file.status];
+  if (busy) status = quick.stopping ? 'Stopping after the current statement…' : 'Running…';
+  const meta = [status];
+  if (quick.onlySelection) meta.push('selected text only');
+  if (file.ms !== null) meta.push(formatDuration(file.ms));
+  const entries = file.entries.slice(-VISIBLE_OK_ENTRIES);
+  if (entries.length < file.entries.length) meta.push(`showing the last ${plural(entries.length, 'result')}`);
+  $('editor-results').replaceChildren(
+    el('div', { class: 'editor-results-head', role: 'status' }, el('strong', {}, 'Results '), meta.join(' · ')),
+    el('ul', { class: 'entries' }, ...entries.map(renderEntry)),
+  );
 }
 
 async function readEvents(response, onEvent) {
@@ -1530,6 +1764,7 @@ function render() {
   renderQueue();
   renderRunPanel();
   renderLog();
+  renderEditorResults();
 }
 
 const ICON_PATHS = {
@@ -1672,6 +1907,7 @@ function renderQueue() {
   $('new-script').disabled = locked;
   $('backup').disabled = locked;
   $('restore').disabled = locked;
+  $('switch-database').disabled = locked;
   $('disconnect').disabled = locked;
 }
 
@@ -2045,6 +2281,18 @@ $('encrypt').addEventListener('change', updateSecurityOptions);
 $('verify-certificate').addEventListener('change', updateSecurityOptions);
 $('connect-form').addEventListener('submit', submitConnection);
 $('disconnect').addEventListener('click', disconnect);
+$('switch-database').addEventListener('click', openDatabaseDialog);
+$('database-filter').addEventListener('input', renderDatabaseChoices);
+$('database-dialog-close').addEventListener('click', () => $('database-dialog').close());
+$('database-dialog').addEventListener('cancel', (event) => {
+  if (databasePicker.busy) event.preventDefault();
+});
+$('create-database-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const name = $('new-database').value.trim();
+  if (name) changeDatabase('/api/create-database', name);
+  else showDatabaseError('Enter a name for the new database.');
+});
 
 $('add-files').addEventListener('click', () => $('file-input').click());
 $('add-folder').addEventListener('click', () => $('folder-input').click());
@@ -2053,6 +2301,20 @@ $('new-script').addEventListener('click', () => openEditor(null));
 $('editor-cancel').addEventListener('click', () => { hideAutocomplete(); $('editor-dialog').close(); });
 $('editor-save').addEventListener('click', saveEditor);
 $('editor-save-run').addEventListener('click', saveAndRun);
+$('editor-execute').addEventListener('click', executeNow);
+$('editor-stop').addEventListener('click', stopQuickRun);
+$('editor-dialog').addEventListener('close', stopQuickRun);
+$('editor-dialog').addEventListener('keydown', (event) => {
+  if (event.key !== 'F5') return;
+  event.preventDefault();
+  executeNow();
+});
+$('editor-expand').addEventListener('click', () => {
+  const expanded = !$('editor-dialog').classList.contains('is-expanded');
+  setEditorExpanded(expanded);
+  writeStorage(EDITOR_EXPANDED_KEY, expanded);
+  $('editor-text').focus();
+});
 $('schema-toggle').addEventListener('click', () => {
   const open = $('editor-dialog').classList.toggle('is-schema-open');
   $('schema-toggle').setAttribute('aria-expanded', String(open));
@@ -2114,11 +2376,11 @@ $('editor-text').addEventListener('keydown', (event) => {
     insertIntoEditor('  ');
   } else if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
     event.preventDefault();
-    saveEditor();
+    if (state.quick?.file.status !== 'running') saveEditor();
   }
 });
 document.addEventListener('paste', (event) => {
-  if ($('app-view').hidden || state.running || $('confirm-dialog').open || $('editor-dialog').open) return;
+  if ($('app-view').hidden || state.running || document.querySelector('dialog[open]')) return;
   if (event.target.closest('input, textarea, [contenteditable]')) return;
   event.preventDefault();
   addFromPaste(event.clipboardData);
@@ -2174,6 +2436,8 @@ if (IS_TOUCH) {
 
 setUpDropZone();
 setUpSqlKeys();
+setUpSamples();
+setEditorExpanded(readStorage(EDITOR_EXPANDED_KEY) === true);
 trackVisibleViewport();
 dbSelect = setUpDbSelect();
 restoreConnectionForm();

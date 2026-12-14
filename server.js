@@ -34,6 +34,7 @@ const connectLimiter = IS_PUBLIC ? createRateLimiter({ windowMs: 60000, max: 15 
 const STATIC_FILES = {
   '/': ['public/index.html', 'text/html; charset=utf-8'],
   '/app.js': ['public/app.js', 'text/javascript; charset=utf-8'],
+  '/samples.js': ['public/samples.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['public/style.css', 'text/css; charset=utf-8'],
   '/favicon.svg': ['public/favicon.svg', 'image/svg+xml'],
 };
@@ -189,9 +190,10 @@ async function handleConnect(req, res) {
   try {
     connection = await openConnection(config);
     const version = await connection.version();
+    const database = (await connection.currentDatabase?.()) ?? config.database;
     const token = randomUUID();
     sessions.set(token, { config, stoppedRunId: null, lastUsed: Date.now() });
-    sendJson(res, 200, { token, version });
+    sendJson(res, 200, { token, version, database });
   } catch (error) {
     sendJson(res, 400, { error: describeConnectionFailure(error, config) });
   } finally {
@@ -296,6 +298,83 @@ async function handleListDatabases(req, res) {
     sendJson(res, 200, { databases: [] });
   } finally {
     await connection.close().catch(() => {});
+  }
+}
+
+const DATABASE_NAME_LIMITS = { mssql: 128, postgres: 63, mysql: 64 };
+
+async function readDatabaseName(req, type) {
+  const limit = DATABASE_NAME_LIMITS[type];
+  if (!limit) throw new RequestError(400, 'This database type does not support switching databases.');
+  const name = String((await readJson(req)).database ?? '').trim();
+  if (!name) throw new RequestError(400, 'Enter a database name.');
+  if (/[\u0000-\u001f\u007f]/.test(name)) throw new RequestError(400, 'The database name contains characters that are not allowed.');
+  // PostgreSQL counts bytes and silently cuts longer names.
+  const length = type === 'postgres' ? Buffer.byteLength(name) : name.length;
+  if (length > limit) throw new RequestError(400, `The database name is too long. The limit is ${limit} characters.`);
+  return name;
+}
+
+async function handleSessionDatabases(req, res) {
+  const session = requireSession(req);
+  let connection;
+  try {
+    connection = await openConnection(session.config);
+    if (!connection.listDatabases) {
+      sendJson(res, 400, { error: 'This database type does not support switching databases.' });
+      return;
+    }
+    sendJson(res, 200, { databases: await connection.listDatabases(), current: await connection.currentDatabase() });
+  } catch (error) {
+    sendJson(res, 400, { error: describeConnectionFailure(error, session.config) });
+  } finally {
+    await connection?.close().catch(() => {});
+  }
+}
+
+async function switchDatabase(session, name) {
+  const config = { ...session.config, database: name };
+  const connection = await openConnection(config);
+  try {
+    const database = await connection.currentDatabase();
+    // A run in progress keeps the config object it started with.
+    session.config = { ...config, database };
+    return database;
+  } finally {
+    await connection.close().catch(() => {});
+  }
+}
+
+async function handleUseDatabase(req, res) {
+  const session = requireSession(req);
+  const name = await readDatabaseName(req, session.config.type);
+  try {
+    sendJson(res, 200, { database: await switchDatabase(session, name) });
+  } catch (error) {
+    sendJson(res, 400, { error: describeConnectionFailure(error, session.config) });
+  }
+}
+
+async function handleCreateDatabase(req, res) {
+  const session = requireSession(req);
+  const name = await readDatabaseName(req, session.config.type);
+  let connection;
+  try {
+    connection = await openConnection(session.config);
+    await connection.createDatabase(name);
+  } catch (error) {
+    sendJson(res, 400, { error: `Could not create the database: ${describeConnectionFailure(error, session.config)}` });
+    return;
+  } finally {
+    await connection?.close().catch(() => {});
+  }
+  try {
+    sendJson(res, 200, { database: await switchDatabase(session, name) });
+  } catch (error) {
+    sendJson(res, 400, {
+      created: true,
+      error: `"${name}" was created, but could not be opened: ${describeConnectionFailure(error, session.config)}`,
+    });
   }
 }
 
@@ -410,6 +489,12 @@ async function route(req, res) {
     sendJson(res, 200, { public: IS_PUBLIC });
   } else if (req.method === 'GET' && pathname === '/api/schema') {
     await handleSchema(req, res);
+  } else if (req.method === 'GET' && pathname === '/api/databases') {
+    await handleSessionDatabases(req, res);
+  } else if (req.method === 'POST' && pathname === '/api/use-database') {
+    await handleUseDatabase(req, res);
+  } else if (req.method === 'POST' && pathname === '/api/create-database') {
+    await handleCreateDatabase(req, res);
   } else if (req.method === 'POST' && pathname === '/api/list-databases') {
     await handleListDatabases(req, res);
   } else if (req.method === 'POST' && pathname === '/api/connect') {

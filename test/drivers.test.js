@@ -145,6 +145,12 @@ test('SQL Server: results, PRINT output and transactions', async () => {
   assert.equal(pool.closed, true);
 });
 
+test('SQL Server: creates a database with its name safely quoted', async () => {
+  const connection = await openMssql({ server: 'db1', port: 1433, user: 'sa', password: 'x' });
+  await connection.createDatabase('Sales]; DROP DATABASE x --');
+  assert.equal(FakePool.last.batches.at(-1), 'CREATE DATABASE [Sales]]; DROP DATABASE x --]');
+});
+
 test('SQL Server: errors point at the real line in the file and keep every message', async () => {
   const connection = await openMssql({ server: 'db1', port: 1433, user: 'sa', password: 'x' });
   const error = Object.assign(new Error('second problem'), {
@@ -295,6 +301,9 @@ test('MySQL: real protocol round trip, with statements sent exactly as written',
     await connection.commit();
     await connection.rollback();
     assert.deepEqual(received.slice(-3), ['START TRANSACTION', 'COMMIT', 'ROLLBACK']);
+
+    await connection.createDatabase('a`b');
+    assert.equal(received.at(-1), 'CREATE DATABASE `a``b`');
     await connection.close();
   } finally {
     await new Promise((resolve) => server.close(resolve));
