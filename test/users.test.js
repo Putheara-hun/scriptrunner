@@ -60,7 +60,7 @@ test('our own login cannot be locked or lose permission, and administrators are 
   await assert.rejects(changeUser(self, 'mssql', { action: 'level', name: 'dara', host: null, level: 'none' }), /logged in as this user/);
   assert.equal((await changeUser(self, 'mssql', { action: 'password', name: 'dara', host: null, password: 'new1' })).self, true);
 
-  const admin = fakeConnection('Sales', [mssqlUser({ sysadmin: 1 })]);
+  const admin = fakeConnection('Sales', [mssqlUser({ dbUser: 'dbo' })]);
   await assert.rejects(changeUser(admin, 'mssql', { action: 'level', name: 'dara', host: null, level: 'read' }), /administrator/);
   assert.deepEqual(admin.ran, []);
 });
@@ -112,6 +112,79 @@ test('MySQL: an error says which steps already finished', async () => {
   );
 });
 
+test('SQL Server: removing a user drops it from every database, then the login', async () => {
+  const connection = fakeConnection('Sales', [
+    [/FROM sys\.databases/, [{ name: 'HR' }, { name: "O'x" }, { name: 'Old' }]],
+    [/\[HR\]\.sys\.database_principals/, [{ dbUser: 'dara' }]],
+    [/\[O'x\]\.sys\.database_principals/, [{ dbUser: "d'a]ra" }]],
+    [/\[Old\]\.sys\.database_principals/, []],
+    mssqlUser({ reader: 1 }),
+  ]);
+  await changeUser(connection, 'mssql', { action: 'remove', name: 'dara', host: null });
+  assert.deepEqual(connection.ran, [
+    'BEGIN',
+    "EXEC [HR].sys.sp_executesql N'DROP USER [dara]'",
+    "EXEC [O'x].sys.sp_executesql N'DROP USER [d''a]]ra]'",
+    'DROP LOGIN [dara]',
+    'COMMIT',
+  ]);
+});
+
+test('PostgreSQL: removing a user takes its permissions away first, and an error says what still needs it', async () => {
+  const replies = [
+    [/pg_roles/, [{ name: 'dara', locked: false, self: false, admin: false, owner: false, writer: false, reader: false }]],
+    [/pg_namespace/, [{ name: 'public' }]],
+  ];
+  const request = { action: 'remove', name: 'dara', host: null };
+  const connection = fakeConnection('shop', replies);
+  await changeUser(connection, 'postgres', request);
+  assert.equal(connection.ran.filter((sql) => /REVOKE/.test(sql)).length, 6);
+  assert.deepEqual(connection.ran.slice(-2), ['DROP ROLE "dara"', 'COMMIT']);
+
+  const busy = fakeConnection('shop', [[/DROP ROLE/, Object.assign(new Error('cannot be dropped'), { detail: 'owner of table t' })], ...replies]);
+  await assert.rejects(changeUser(busy, 'postgres', request), /cannot be dropped\nowner of table t/);
+  assert.equal(busy.ran.at(-1), 'ROLLBACK');
+});
+
+test('removing works on MySQL, but never for our own login or an administrator', async () => {
+  const request = { action: 'remove', name: 'dara', host: '%' };
+  const connection = fakeConnection('shop', mysqlReplies());
+  await changeUser(connection, 'mysql', request);
+  assert.deepEqual(connection.ran, ["DROP USER 'dara'@'%'"]);
+
+  const admin = fakeConnection('shop', mysqlReplies([], { Super_priv: 'Y' }));
+  await assert.rejects(changeUser(admin, 'mysql', request), /cannot be removed/);
+  const self = fakeConnection('shop', [mssqlUser({ self: 1 })]);
+  await assert.rejects(changeUser(self, 'mssql', { ...request, host: null }), /logged in as this user/);
+  assert.deepEqual([...admin.ran, ...self.ran], []);
+});
+
+test('SQL Server: administrator can be given and taken away', async () => {
+  const request = { action: 'level', name: 'dara', host: null };
+  const up = fakeConnection('Sales', [mssqlUser({ reader: 1 })]);
+  await changeUser(up, 'mssql', { ...request, level: 'admin' });
+  assert.deepEqual(up.ran, ['BEGIN', 'ALTER SERVER ROLE sysadmin ADD MEMBER [dara]', 'COMMIT']);
+
+  const down = fakeConnection('Sales', [mssqlUser({ sysadmin: 1, reader: 1 })]);
+  await changeUser(down, 'mssql', { ...request, level: 'none' });
+  assert.deepEqual(down.ran, ['BEGIN', 'ALTER SERVER ROLE sysadmin DROP MEMBER [dara]', 'ALTER ROLE db_datareader DROP MEMBER [dara]', 'COMMIT']);
+});
+
+test('MySQL: administrator covers the server and needs no database', async () => {
+  const request = { action: 'level', name: 'dara', host: '%' };
+  const up = fakeConnection(null, mysqlReplies());
+  await changeUser(up, 'mysql', { ...request, level: 'admin' });
+  assert.deepEqual(up.ran, ["GRANT ALL PRIVILEGES ON *.* TO 'dara'@'%' WITH GRANT OPTION"]);
+
+  const down = fakeConnection('shop', mysqlReplies([], { Super_priv: 'Y' }));
+  await changeUser(down, 'mysql', { ...request, level: 'read' });
+  assert.deepEqual(down.ran, [
+    "REVOKE ALL PRIVILEGES ON *.* FROM 'dara'@'%'",
+    "REVOKE GRANT OPTION ON *.* FROM 'dara'@'%'",
+    "GRANT SELECT ON `shop`.* TO 'dara'@'%'",
+  ]);
+});
+
 test('a permission needs a database, and bad input is refused', async () => {
   await assert.rejects(changeUser(fakeConnection(null, mysqlReplies()), 'mysql', { action: 'create', name: 'x', password: 'p', level: 'read' }), /No database is selected/);
   const check = (request) => checkUserRequest('mysql', { action: 'create', name: 'x', password: 'p', level: 'read', ...request });
@@ -119,6 +192,7 @@ test('a permission needs a database, and bad input is refused', async () => {
   assert.match(check({ name: '' }), /user name/);
   assert.match(check({ name: 'x'.repeat(33) }), /too long/);
   assert.match(check({ password: '' }), /password/);
-  assert.match(check({ level: 'admin' }), /permission/);
+  assert.equal(check({ level: 'admin' }), null);
+  assert.match(check({ level: 'god' }), /permission/);
   assert.match(check({ action: 'drop' }), /Unknown/);
 });

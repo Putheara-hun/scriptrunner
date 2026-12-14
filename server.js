@@ -316,6 +316,17 @@ async function readDatabaseName(req, type) {
   return name;
 }
 
+// The server needs these databases to work, so they can never be deleted here.
+const SYSTEM_DATABASES = {
+  mssql: ['master', 'model', 'msdb', 'tempdb', 'distribution', 'rdsadmin'],
+  postgres: ['postgres', 'template0', 'template1', 'rdsadmin'],
+  mysql: ['mysql', 'information_schema', 'performance_schema', 'sys'],
+};
+
+function isSystemDatabase(type, name) {
+  return SYSTEM_DATABASES[type].includes(name.toLowerCase());
+}
+
 async function handleSessionDatabases(req, res) {
   const session = requireSession(req);
   let connection;
@@ -325,7 +336,12 @@ async function handleSessionDatabases(req, res) {
       sendJson(res, 400, { error: 'This database type does not support switching databases.' });
       return;
     }
-    sendJson(res, 200, { databases: await connection.listDatabases(), current: await connection.currentDatabase() });
+    const databases = await connection.listDatabases();
+    sendJson(res, 200, {
+      databases,
+      current: await connection.currentDatabase(),
+      system: databases.filter((name) => isSystemDatabase(session.config.type, name)),
+    });
   } catch (error) {
     sendJson(res, 400, { error: describeConnectionFailure(error, session.config) });
   } finally {
@@ -376,6 +392,31 @@ async function handleCreateDatabase(req, res) {
       created: true,
       error: `"${name}" was created, but could not be opened: ${describeConnectionFailure(error, session.config)}`,
     });
+  }
+}
+
+async function handleDropDatabase(req, res) {
+  const session = requireSession(req);
+  const { config } = session;
+  if (!DATABASE_NAME_LIMITS[config.type]) throw new RequestError(400, 'This database type does not support deleting databases here.');
+  const name = String((await readJson(req)).database ?? '');
+  if (isSystemDatabase(config.type, name)) throw new RequestError(400, `"${name}" is a system database, so it cannot be deleted.`);
+  let connection;
+  try {
+    connection = await openConnection(config);
+    if (!(await connection.listDatabases()).includes(name)) throw new RequestError(400, `The database "${name}" was not found.`);
+    // Some servers ignore upper and lower case in database names.
+    const current = await connection.currentDatabase();
+    if (current?.toLowerCase() === name.toLowerCase()) {
+      throw new RequestError(400, 'You are using this database now. Switch to another one first, then delete it.');
+    }
+    await connection.dropDatabase(name);
+    sendJson(res, 200, {});
+  } catch (error) {
+    if (error instanceof RequestError) throw error;
+    sendJson(res, 400, { error: `Could not delete the database: ${describeConnectionFailure(error, config)}` });
+  } finally {
+    await connection?.close().catch(() => {});
   }
 }
 
@@ -547,6 +588,8 @@ async function route(req, res) {
     await handleUseDatabase(req, res);
   } else if (req.method === 'POST' && pathname === '/api/create-database') {
     await handleCreateDatabase(req, res);
+  } else if (req.method === 'POST' && pathname === '/api/drop-database') {
+    await handleDropDatabase(req, res);
   } else if (req.method === 'GET' && pathname === '/api/users') {
     await handleListUsers(req, res);
   } else if (req.method === 'POST' && pathname === '/api/users') {

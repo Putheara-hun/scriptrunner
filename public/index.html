@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#1c2125" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#0d2a2b" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0b1719" media="(prefers-color-scheme: dark)">
   <title>DB AutoRun</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
@@ -22,10 +22,19 @@
     </aside>
 
     <div class="connect-card">
-      <h1>DB AutoRun</h1>
-      <p class="muted">Connect to a database, add your SQL scripts, and run them in order.</p>
+      <div class="connect-intro">
+        <img class="brand-mark" src="/favicon.svg" alt="" width="40" height="40">
+        <h1>DB AutoRun</h1>
+        <p>Connect to a database, add your SQL scripts, and run them in order.</p>
+        <ol class="intro-queue" aria-hidden="true">
+          <li data-state="done"><span>01_tables.sql</span><span>Done</span></li>
+          <li data-state="done"><span>02_views.sql</span><span>Done</span></li>
+          <li data-state="running"><span>03_data.sql</span><span>Running</span></li>
+          <li><span>04_users.sql</span><span>Waiting</span></li>
+        </ol>
+      </div>
 
-      <form id="connect-form" novalidate>
+      <form id="connect-form" class="connect-form" novalidate>
         <fieldset class="location" id="location-choice">
           <legend>Connect to</legend>
           <div class="segmented">
@@ -125,18 +134,18 @@
 
   <div id="app-view" class="app-view" hidden>
     <header class="topbar">
-      <span class="brand">DB AutoRun</span>
+      <span class="brand"><img src="/favicon.svg" alt="" width="26" height="26">DB AutoRun</span>
       <div class="target">
         <span id="target-location" class="badge"></span>
         <strong id="target-type"></strong>
         <span id="target-detail" class="mono"></span>
         <span id="target-version" class="muted target-version"></span>
       </div>
-      <button id="switch-database" class="btn" type="button" title="Switch to another database, or create one">Databases</button>
-      <button id="manage-users" class="btn" type="button" title="Add users, change them, and give permissions">Users</button>
-      <button id="backup" class="btn" type="button" title="Download a .sql backup of this database">Back up</button>
-      <button id="restore" class="btn" type="button" title="Add a .sql backup to the list, then Run to restore">Restore</button>
-      <button id="disconnect" class="btn" type="button">Disconnect</button>
+      <button id="switch-database" class="btn" type="button" data-icon="database" title="Switch to, create or delete a database">Databases</button>
+      <button id="manage-users" class="btn" type="button" data-icon="users" title="Add, change or remove users, and give permissions">Users</button>
+      <button id="backup" class="btn" type="button" data-icon="download" title="Download a .sql backup of this database">Back up</button>
+      <button id="restore" class="btn" type="button" data-icon="upload" title="Add a .sql backup to the list, then Run to restore">Restore</button>
+      <button id="disconnect" class="btn" type="button" data-icon="exit">Disconnect</button>
     </header>
 
     <nav class="mobile-tabs" role="tablist" aria-label="Workspace">
@@ -153,10 +162,10 @@
         <div class="panel-head">
           <h2 id="scripts-title">Scripts <span id="script-count" class="count"></span></h2>
           <div class="actions">
-            <button id="new-script" class="btn" type="button">New</button>
-            <button id="add-files" class="btn" type="button">Add files</button>
-            <button id="add-folder" class="btn" type="button">Add folder</button>
-            <button id="paste" class="btn" type="button">Paste</button>
+            <button id="new-script" class="btn" type="button" data-icon="plus">New</button>
+            <button id="add-files" class="btn" type="button" data-icon="file">Add files</button>
+            <button id="add-folder" class="btn" type="button" data-icon="folder">Add folder</button>
+            <button id="paste" class="btn" type="button" data-icon="paste">Paste</button>
           </div>
         </div>
         <input id="file-input" type="file" multiple hidden>
@@ -238,6 +247,7 @@
   <dialog id="database-dialog" class="dialog" aria-labelledby="database-dialog-title">
     <h2 id="database-dialog-title">Databases</h2>
     <p id="database-dialog-error" class="form-error" role="alert" hidden></p>
+    <p id="database-done" class="done-note" role="status" hidden></p>
     <input id="database-filter" type="search" placeholder="Search databases…" aria-label="Search databases" autocomplete="off" spellcheck="false">
     <div id="database-choices" class="database-choices"></div>
     <form id="create-database-form" class="create-database" novalidate>
@@ -247,7 +257,19 @@
       </div>
       <button id="create-database" class="btn primary" type="submit">Create and switch</button>
     </form>
-    <div class="dialog-actions">
+    <form id="drop-database-form" class="drop-database" novalidate hidden>
+      <h3 id="drop-database-title"></h3>
+      <p>Every table and row in it will be lost. This cannot be undone. To keep a copy, cancel, switch to this database, and click Back up first.</p>
+      <div class="field">
+        <label for="drop-database-name">Type the database name to confirm</label>
+        <input id="drop-database-name" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+      </div>
+      <div class="dialog-actions">
+        <button id="drop-database-cancel" class="btn" type="button">Cancel</button>
+        <button id="drop-database" class="btn danger solid" type="submit">Delete database</button>
+      </div>
+    </form>
+    <div id="database-dialog-actions" class="dialog-actions">
       <button id="database-dialog-close" class="btn" type="button">Close</button>
     </div>
   </dialog>
@@ -255,7 +277,7 @@
   <dialog id="users-dialog" class="dialog" aria-labelledby="users-title">
     <h2 id="users-title">Users</h2>
     <p id="users-error" class="form-error" role="alert" hidden></p>
-    <div id="users-done" class="users-done" role="status" hidden></div>
+    <div id="users-done" class="done-note" role="status" hidden></div>
     <div id="user-choices" class="database-choices user-choices"></div>
 
     <form id="add-user-form" novalidate>
@@ -299,8 +321,9 @@
     </div>
 
     <div class="dialog-actions">
+      <button id="user-remove" class="btn danger" type="button" hidden>Remove user</button>
       <button id="user-lock" class="btn" type="button" hidden></button>
-      <button id="user-back" class="btn" type="button" hidden>Add another user</button>
+      <button id="user-back" class="btn" type="button" hidden>Back</button>
       <button id="users-close" class="btn" type="button">Close</button>
     </div>
   </dialog>

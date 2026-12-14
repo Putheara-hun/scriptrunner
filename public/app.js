@@ -599,15 +599,74 @@ function enterWorkspace() {
   loadSchema();
 }
 
-const databasePicker = { names: null, current: null, busy: false };
+const databasePicker = { names: null, current: null, system: [], dropping: null, busy: false };
 
 function showDatabaseError(message) {
   $('database-dialog-error').textContent = message;
   $('database-dialog-error').hidden = !message;
 }
 
+function showDatabaseDone(message) {
+  $('database-done').textContent = message;
+  $('database-done').hidden = !message;
+}
+
+function renderDropForm() {
+  const { dropping, busy } = databasePicker;
+  $('create-database-form').hidden = Boolean(dropping);
+  $('database-dialog-actions').hidden = Boolean(dropping);
+  $('drop-database-form').hidden = !dropping;
+  if (!dropping) return;
+  $('drop-database-title').textContent = `Delete ${dropping}?`;
+  $('drop-database-name').disabled = busy;
+  $('drop-database-cancel').disabled = busy;
+  $('drop-database').disabled = busy || $('drop-database-name').value !== dropping;
+  $('drop-database').textContent = busy ? 'Deleting…' : 'Delete database';
+}
+
+function askDropDatabase(name) {
+  databasePicker.dropping = name;
+  $('drop-database-name').value = '';
+  showDatabaseError('');
+  showDatabaseDone('');
+  renderDatabaseChoices();
+  if (name) $('drop-database-name').focus();
+  else $('database-filter').focus();
+}
+
+async function dropDatabase(event) {
+  event.preventDefault();
+  const { dropping: name, busy } = databasePicker;
+  if (busy || !name || $('drop-database-name').value !== name) return;
+  databasePicker.busy = true;
+  showDatabaseError('');
+  renderDatabaseChoices();
+  let failure = null;
+  try {
+    const response = await fetch('/api/drop-database', {
+      method: 'POST',
+      headers: { 'X-Session': state.session.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ database: name }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+  } catch (error) {
+    failure = error;
+  }
+  databasePicker.busy = false;
+  if (failure) {
+    renderDatabaseChoices();
+    showDatabaseError(failure.message);
+    return;
+  }
+  askDropDatabase(null);
+  showDatabaseDone(`Deleted ${name}.`);
+  loadDatabaseChoices();
+}
+
 function renderDatabaseChoices() {
-  const { names, current, busy } = databasePicker;
+  const { names, current, system, dropping, busy } = databasePicker;
+  renderDropForm();
   $('new-database').disabled = busy;
   $('create-database').disabled = busy;
   $('database-dialog-close').disabled = busy;
@@ -623,7 +682,7 @@ function renderDatabaseChoices() {
     return;
   }
   $('database-choices').replaceChildren(el('ul', { class: 'database-list-items' },
-    ...shown.map((name) => el('li', {},
+    ...shown.map((name) => el('li', { class: name === dropping ? 'database-row is-dropping' : 'database-row' },
       el('button', {
         type: 'button',
         class: 'database-item',
@@ -632,6 +691,14 @@ function renderDatabaseChoices() {
         'aria-current': name === current ? 'true' : null,
         onclick: () => changeDatabase('/api/use-database', name),
       }, name === current ? `${name} (current)` : name),
+      name !== current && !system.includes(name) && el('button', {
+        type: 'button',
+        class: 'icon-btn is-danger',
+        title: `Delete ${name}`,
+        'aria-label': `Delete ${name}`,
+        disabled: busy,
+        onclick: () => askDropDatabase(name),
+      }, icon('trash')),
     )),
   ));
 }
@@ -645,6 +712,7 @@ async function loadDatabaseChoices() {
     if (!response.ok) throw new Error(result.error);
     databasePicker.names = result.databases;
     databasePicker.current = result.current;
+    databasePicker.system = result.system;
   } catch (error) {
     showDatabaseError(error.message);
   } finally {
@@ -655,7 +723,8 @@ async function loadDatabaseChoices() {
 
 function openDatabaseDialog() {
   if (state.running || !state.session) return;
-  Object.assign(databasePicker, { names: null, current: null });
+  Object.assign(databasePicker, { names: null, current: null, system: [], dropping: null });
+  showDatabaseDone('');
   $('database-filter').value = '';
   $('new-database').value = '';
   showDatabaseError('');
@@ -666,6 +735,8 @@ function openDatabaseDialog() {
 async function changeDatabase(url, name) {
   if (databasePicker.busy) return;
   databasePicker.busy = true;
+  databasePicker.dropping = null;
+  showDatabaseDone('');
   showDatabaseError('');
   renderDatabaseChoices();
   let created = false;
@@ -714,7 +785,18 @@ const USER_LEVELS = {
   read: 'Read only',
   write: 'Read and change data',
   full: 'Full control',
+  admin: 'Administrator',
 };
+
+const ADMIN_MEANING = {
+  mssql: (name) => `${name} will control the whole server: every database, every user and all data.`,
+  mysql: (name) => `${name} will control the whole server: every database, every user and all data.`,
+  postgres: (name, database) => `${name} will own ${database}, so it can change or delete everything in it. It can also add users and create databases if your own login can.`,
+};
+
+function confirmAdmin(name, database) {
+  return window.confirm(`Make ${name} an administrator?\n\n${ADMIN_MEANING[state.session.type](name, database)}`);
+}
 
 const userAdmin = { users: null, database: null, selected: null, busy: false };
 
@@ -750,7 +832,7 @@ function renderUsers() {
   } else {
     $('user-choices').replaceChildren(el('ul', { class: 'database-list-items' },
       ...users.map((user) => {
-        const notes = [user.level === 'admin' ? 'Administrator' : USER_LEVELS[user.level]];
+        const notes = [USER_LEVELS[user.level]];
         if (user.locked) notes.push('locked');
         if (user.self) notes.push('you');
         return el('li', {},
@@ -770,21 +852,22 @@ function renderUsers() {
   $('edit-user').hidden = !selected;
   $('user-back').hidden = !selected;
   $('user-lock').hidden = !selected || selected.self;
+  $('user-remove').hidden = !selected || selected.self || selected.level === 'admin';
   if (!selected) return;
 
   $('edit-user-title').textContent = `Change ${userLabel(selected)}`;
   $('user-lock').textContent = selected.locked ? 'Unlock user' : 'Lock user';
-  const fixedLevel = selected.level === 'admin' || selected.self;
+  const fixedLevel = selected.fixed || selected.self;
   $('user-level-form').hidden = fixedLevel;
   $('edit-user-note').hidden = !fixedLevel;
   $('edit-user-note').textContent = selected.self
     ? 'You are logged in as this user, so you can only change its password here.'
-    : 'This user is an administrator or owns this database, so it already has every permission here.';
+    : 'This administrator is managed by the server or owns this database, so its permission cannot be changed here.';
 }
 
 function selectUser(user) {
   userAdmin.selected = user;
-  $('edit-user-level').value = user && user.level !== 'admin' ? user.level : 'none';
+  $('edit-user-level').value = user?.level ?? 'none';
   $('edit-user-password').value = '';
   showUsersError('');
   showUsersDone('');
@@ -804,7 +887,7 @@ async function loadUsers() {
     userAdmin.database = result.database;
     if (userAdmin.selected) {
       userAdmin.selected = result.users.find((user) => sameUser(user, userAdmin.selected)) ?? null;
-      if (userAdmin.selected && userAdmin.selected.level !== 'admin') $('edit-user-level').value = userAdmin.selected.level;
+      if (userAdmin.selected) $('edit-user-level').value = userAdmin.selected.level;
     }
   } catch (error) {
     userAdmin.users = null;
@@ -855,6 +938,7 @@ async function addUser(event) {
   event.preventDefault();
   const name = $('new-user-name').value.trim();
   const level = $('new-user-level').value;
+  if (level === 'admin' && name && !confirmAdmin(name, userAdmin.database)) return;
   const added = await changeUser(
     { action: 'create', name, password: $('new-user-password').value, level },
     `Added ${name}: ${USER_LEVELS[level]}.`,
@@ -868,9 +952,10 @@ function saveUserLevel(event) {
   event.preventDefault();
   const { selected, database } = userAdmin;
   const level = $('edit-user-level').value;
+  if (level === 'admin' && selected.level !== 'admin' && !confirmAdmin(userLabel(selected), database)) return;
   changeUser(
     { action: 'level', name: selected.name, host: selected.host, level },
-    `${userLabel(selected)} now has: ${USER_LEVELS[level]} in ${database}.`,
+    level === 'admin' ? `${userLabel(selected)} is now an administrator.` : `${userLabel(selected)} now has: ${USER_LEVELS[level]} in ${database}.`,
   );
 }
 
@@ -892,6 +977,13 @@ function toggleUserLock() {
     { action: selected.locked ? 'unlock' : 'lock', name: selected.name, host: selected.host },
     selected.locked ? `Unlocked ${label}.` : `Locked ${label}.`,
   );
+}
+
+function removeUser() {
+  const { selected } = userAdmin;
+  const label = userLabel(selected);
+  if (!window.confirm(`Remove ${label} from ${state.session.address}?\n\nThis user will not be able to log in to any database on this server. This cannot be undone.`)) return;
+  changeUser({ action: 'remove', name: selected.name, host: selected.host }, `Removed ${label}.`);
 }
 
 function showTab(tab) {
@@ -1958,6 +2050,16 @@ const ICON_PATHS = {
   down: 'M8 3v10M3.500 8.500 8 13l4.500-4.500',
   remove: 'M4 4l8 8M12 4l-8 8',
   edit: 'M11 2.5 L13.5 5 L5 13.5 L2 14 L2.5 11 Z',
+  trash: 'M2.5 4.500h11M6 4.500V2.500h4v2M4 4.500l.6 9h6.800l.6-9M6.700 7v4M9.300 7v4',
+  database: 'M3 4c0-1.100 2.200-2 5-2s5 .9 5 2-2.200 2-5 2-5-.9-5-2zM3 4v8c0 1.100 2.200 2 5 2s5-.9 5-2V4M3 8c0 1.100 2.200 2 5 2s5-.9 5-2',
+  users: 'M6 7.500a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5zM1.500 13.500c0-2.500 2-4 4.500-4s4.500 1.500 4.500 4M10.500 2.800a2.500 2.500 0 0 1 0 4.400M12 9.900c1.500.5 2.500 1.800 2.500 3.600',
+  download: 'M8 2v8M4.500 7 8 10.500 11.500 7M2.500 13.500h11',
+  upload: 'M8 10.500v-8M4.500 6 8 2.500 11.500 6M2.500 13.500h11',
+  exit: 'M6 2.500H3v11h3M10 5l3 3-3 3M13 8H6.500',
+  plus: 'M8 3v10M3 8h10',
+  file: 'M9 2H4v12h8V5zM9 2v3h3',
+  folder: 'M2 4v9h12V5.500H8L6.500 3.500H2z',
+  paste: 'M5.500 3H3.500v11h9V3h-2M5.500 2h5v2.500h-5z',
 };
 
 function icon(name) {
@@ -1969,6 +2071,13 @@ function icon(name) {
   path.setAttribute('d', ICON_PATHS[name]);
   svg.append(path);
   return svg;
+}
+
+// Buttons with data-icon in the page get their icon here. The text goes in .label so it can change alone.
+function addButtonIcons() {
+  for (const button of document.querySelectorAll('[data-icon]')) {
+    button.replaceChildren(icon(button.dataset.icon), el('span', { class: 'label' }, button.textContent));
+  }
 }
 
 function iconButton(iconName, label, key, options) {
@@ -2412,9 +2521,10 @@ function saveLog() {
 async function backupDatabase() {
   const button = $('backup');
   if (button.disabled) return;
-  const original = button.textContent;
+  const label = button.querySelector('.label');
+  const original = label.textContent;
   button.disabled = true;
-  button.textContent = 'Backing up…';
+  label.textContent = 'Backing up…';
   try {
     const response = await fetch('/api/backup', { method: 'POST', headers: { 'X-Session': state.session.token } });
     if (!response.ok) {
@@ -2435,10 +2545,11 @@ async function backupDatabase() {
     showAddNotice('Lost contact with the server during the backup.');
   } finally {
     button.disabled = false;
-    button.textContent = original;
+    label.textContent = original;
   }
 }
 
+addButtonIcons();
 $('backup').addEventListener('click', backupDatabase);
 $('restore').addEventListener('click', () => $('file-input').click());
 $('db-type').addEventListener('change', (event) => {
@@ -2480,6 +2591,7 @@ $('add-user-form').addEventListener('submit', addUser);
 $('user-level-form').addEventListener('submit', saveUserLevel);
 $('user-password-form').addEventListener('submit', saveUserPassword);
 $('user-lock').addEventListener('click', toggleUserLock);
+$('user-remove').addEventListener('click', removeUser);
 $('user-back').addEventListener('click', () => selectUser(null));
 $('switch-database').addEventListener('click', openDatabaseDialog);
 $('database-filter').addEventListener('input', renderDatabaseChoices);
@@ -2487,6 +2599,9 @@ $('database-dialog-close').addEventListener('click', () => $('database-dialog').
 $('database-dialog').addEventListener('cancel', (event) => {
   if (databasePicker.busy) event.preventDefault();
 });
+$('drop-database-form').addEventListener('submit', dropDatabase);
+$('drop-database-name').addEventListener('input', renderDropForm);
+$('drop-database-cancel').addEventListener('click', () => askDropDatabase(null));
 $('create-database-form').addEventListener('submit', (event) => {
   event.preventDefault();
   const name = $('new-database').value.trim();
